@@ -81,7 +81,7 @@ Push to GitHub, then open Settings → Pages and set Source to "Deploy from a br
   - LPC + refine uses optax L-BFGS (zoom line search, 60 iterations) with exact JAX gradients.
   - CMA-ES uses pycma with a vmapped, jitted population evaluation (10 starts × 600 evaluations).
   - Adam uses 10 starts × 300 steps, vmapped over starts.
-  - The browser uses LPC followed by Nelder–Mead (800 evaluations).
+  - The browser uses LPC followed by two Nelder–Mead runs from the LPC start, one with a small initial simplex and one with a large one (1600 evaluations in all, about 1 s), and keeps the better result. On real clips it gets close to, but not always as low as, the Python L-BFGS result.
 
 ## Deviations from the original spec
 
@@ -94,7 +94,7 @@ Push to GitHub, then open Settings → Pages and set Source to "Deploy from a br
 - **Fast-click stress test:** the source is declared as clicks, so the test isolates the resonator fit. The rate is still estimated. Above about 800 Hz the voicing test alone would often call fast clicks noise, because the harmonics are too sparse in 0.25 s.
 - **Gain:** there is one overall gain (the cepstral distance ignores it). It is set after fitting by matching RMS level, and the page has one gain slider rather than one per resonator.
 - **Long selections:** the page analyzes 0.25 s windows. For a longer selection (up to 1 s), it fits the steadiest 0.25 s inside it, using the same rule as the Python segment picker.
-- **Page size:** `docs/*.html|js|css` comes to about 46 KB (about 14 KB gzipped, as GitHub Pages serves it), over the 40 KB target. I kept the comments and readable code instead of compressing it.
+- **Page size:** `docs/*.html|js|css` comes to about 46 KB (about 16 KB gzipped, as GitHub Pages serves it), over the 40 KB target. I kept the comments and readable code instead of compressing it.
 - **Noise in parity:** NumPy and JavaScript use different random generators, so noise-source renders are not compared, only click-train renders.
 
 ## Credits

@@ -211,7 +211,13 @@ export async function fitSegment(segment, k, cfg, onProgress) {
   const init = lpcResonators(segment, k, cfg);
   const lpc = { ...init, distance: modelDistance(cfg, target.source, init.f, init.q, target.features) };
   const objective = (u) => { const p = toPhysical(u, k, cfg); return modelDistance(cfg, target.source, p.f, p.q, target.features); };
-  const result = await nelderMead(objective, toUnconstrained(init.f, init.q, cfg), { maxEvals: cfg.browser_max_evals, onProgress });
+  // Two Nelder-Mead runs from the LPC start: a small initial simplex polishes a
+  // good start, a large one escapes a poor start. Each gets half the budget.
+  const u0 = toUnconstrained(init.f, init.q, cfg), half = Math.floor(cfg.browser_max_evals / 2);
+  const small = await nelderMead(objective, u0, { maxEvals: half, step: 0.3, onProgress });
+  const large = await nelderMead(objective, u0, { maxEvals: half, step: 1.0, onProgress: (n, v) => onProgress(small.evals + n, Math.min(v, small.value)) });
+  const result = large.value < small.value ? large : small;
+  result.evals = small.evals + large.evals;
   const p = toPhysical(result.x, k, cfg);
   const order = p.f.map((_, i) => i).sort((i, j) => p.f[i] - p.f[j]);
   const refined = { f: order.map((i) => p.f[i]), q: order.map((i) => p.q[i]), distance: result.value };

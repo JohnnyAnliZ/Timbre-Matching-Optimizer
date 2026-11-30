@@ -20,7 +20,7 @@
   "voicing_threshold": 0.5,
   "subharmonic_ratio": 0.6,
   "envelope_points": 256,
-  "browser_max_evals": 800,
+  "browser_max_evals": 1600,
   "play_seconds": 1.0,
   "random_seed": 0
 }
