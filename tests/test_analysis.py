@@ -37,8 +37,7 @@ def test_distance_sees_resonator_change(cfg):
 
 def test_rate_estimate_within_two_percent(cfg):
     for rate in [110.0, 200.0, 333.0]:
-        estimate, peak, voiced = analysis.estimate_rate(_body(cfg, rate, phase=5.0), cfg)
-        assert voiced
+        estimate, _, _ = analysis.estimate_rate(_body(cfg, rate, phase=5.0), cfg)
         assert abs(estimate - rate) / rate < 0.02
 
 

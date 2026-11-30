@@ -135,13 +135,13 @@ def log_envelope_db(cepstrum, cfg, n_points=None):
 
 
 def log_spectrum_db(segment, cfg, frequencies_hz):
-    """Power spectrum in dB, sampled at the given frequencies (for plotting).
+    """Power spectrum in dB (floor rate_log_floor_rel), sampled at the given frequencies (for plotting).
 
     Each point takes the maximum bin between neighbouring frequencies so that
     harmonic peaks survive the downsampling.
     """
     power = np.asarray(power_spectrum(np.asarray(segment, float), cfg))
-    db = 10.0 * np.log10(power + cfg["log_floor_rel"] * power.max())
+    db = 10.0 * np.log10(power + cfg["rate_log_floor_rel"] * power.max())
     bin_hz = cfg["fs"] / cfg["n_fft"]
     mids = 0.5 * (frequencies_hz[1:] + frequencies_hz[:-1])
     edges = np.concatenate([[frequencies_hz[0]], mids, [frequencies_hz[-1]]])
@@ -160,12 +160,14 @@ def estimate_rate(segment, cfg):
     envelope plus a ripple with period rate_hz (the harmonics). The real
     cepstrum (inverse FFT of the log spectrum) turns that ripple into a peak
     at quefrency fs / rate_hz samples. We search between fs/rate_max and
-    fs/rate_min, refine with a parabola through the peak and its neighbours,
-    and call the segment unvoiced (noise source) if the peak is below
-    voicing_threshold.
+    fs/rate_min and refine with a parabola through the peak and its
+    neighbours. The log uses the low floor rate_log_floor_rel (not the
+    timbre floor) so harmonic ripple in quiet regions still counts. The
+    "voiced" flag means the peak clears voicing_threshold; below it,
+    fit.choose_source makes the click/noise decision.
 
-    A click train also has peaks at multiples of its period, and with the
-    rounding jitter of click positions a multiple can be the tallest. To
+    The cepstrum also has peaks at multiples of the period, and one of
+    them can be the tallest (for example with a low, narrow body). To
     avoid these octave errors we look at peak/d for d = 2..6 and take the
     shortest quefrency whose cepstrum reaches subharmonic_ratio times the
     tallest peak.
@@ -174,7 +176,7 @@ def estimate_rate(segment, cfg):
         (rate_hz, peak_value, voiced)
     """
     power = np.asarray(power_spectrum(np.asarray(segment, float), cfg))
-    cepstrum = np.fft.irfft(np.log(power + cfg["log_floor_rel"] * power.max()), cfg["n_fft"])
+    cepstrum = np.fft.irfft(np.log(power + cfg["rate_log_floor_rel"] * power.max()), cfg["n_fft"])
     q_lo = int(np.ceil(cfg["fs"] / cfg["rate_max_hz"]))
     q_hi = int(np.floor(cfg["fs"] / cfg["rate_min_hz"]))
     tallest = q_lo + int(np.argmax(cepstrum[q_lo:q_hi + 1]))
@@ -189,5 +191,6 @@ def estimate_rate(segment, cfg):
     left, mid, right = cepstrum[peak - 1], cepstrum[peak], cepstrum[peak + 1]
     curvature = left - 2.0 * mid + right
     offset = 0.5 * (left - right) / curvature if curvature < 0 else 0.0
+    offset = min(0.5, max(-0.5, offset))  # the vertex must lie between the neighbours
     rate_hz = cfg["fs"] / (peak + offset)
     return float(rate_hz), float(mid), bool(mid >= cfg["voicing_threshold"])

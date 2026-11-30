@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matching Creature Timbre with a Source–Resonator Synthesizer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<h1>Matching creature timbre with a source–resonator synthesizer</h1>
+<p>Many insect and animal calls can be imitated by a simple synthesizer: a <b>source</b> (a train of clicks, or noise) excites a few <b>resonators</b>, each with a center frequency and a sharpness Q. The resonators shape the spectral envelope, which we hear as timbre.</p>
+<p>We measure timbre with the <b>cepstral distance</b>: compare the smoothed shapes of two log mel spectra and ignore loudness and pitch. Fitting the synth means finding resonator settings that minimize this distance. Try it on your own sound below.</p>
+
+<h2>Try it yourself</h2>
+<p><input type="file" id="file" accept="audio/*"></p>
+<canvas id="wave"></canvas>
+<p>
+  <label>Start (s) <input type="number" id="selStart" min="0" step="0.01" value="0"></label>
+  <label>Length (s) <input type="number" id="selLen" min="0.25" max="1" step="0.01" value="0.25"></label>
+  <button id="playSel">Play selection</button>
+</p>
+<p>
+  <label>Resonators K <select id="k"><option>1</option><option>2</option><option selected>3</option><option>4</option></select></label>
+  <button id="fit">Fit</button>
+</p>
+<p id="status">Load an audio file, drag on the waveform to select a section, then press Fit.</p>
+
+<h3>Match</h3>
+<canvas id="envPlot"></canvas>
+<table id="paramTable"></table>
+<p><button id="playTarget">Play target</button> <button id="playMatch">Play match</button></p>
+<h3>Edit the match</h3>
+<p>Every slider updates the matched envelope and distance immediately; press Play match to hear it.</p>
+<div id="sliders"></div>
+
+<h2>Examples</h2>
+<p><select id="exampleSelect"></select> loads a precomputed example into the plot, table and sliders above.</p>
+<table id="methodTable"></table>
+
+<h2>Benchmark results</h2>
+<p id="benchNote"></p>
+<canvas id="benchPlot"></canvas>
+<table id="benchTable"></table>
+
+<h2>Fast-click stress test</h2>
+<p>Fixed body (800 Hz, Q 10; 2600 Hz, Q 13). As the click rate rises, the harmonics sample the envelope more sparsely. Lines show mean frequency error per method (log scale).</p>
+<canvas id="stressPlot"></canvas>
+
+<h2>Loss landscape</h2>
+<p>Sweep the first resonator's frequency f1 with everything else at the truth. Both losses are normalized to [0, 1]. The plain spectral MSE follows the harmonic ripple; the cepstral distance compares smoothed envelopes.</p>
+<canvas id="landscapePlot"></canvas>
+
+<footer>
+<hr>
+<p>18-660 Optimization course project. <a href="https://example.com/report.pdf">Report (placeholder)</a>.</p>
+<p id="credits"></p>
+<p>Code: MIT License. Example clips: <a href="https://github.com/karolpiczak/ESC-50">ESC-50</a> (K. J. Piczak), CC BY-NC 3.0, from freesound.org.</p>
+</footer>
+</main>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

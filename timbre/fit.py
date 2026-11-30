@@ -59,19 +59,39 @@ class FitResult:
     runs: list = field(default_factory=list)
 
 
-def prepare_target(segment, cfg, source_type=None):
+def choose_source(segment, features, rate_hz, voiced, k, cfg):
+    """Decide between a click train and noise.
+
+    A cepstral peak above voicing_threshold means clicks. Below it the peak
+    alone is unreliable: a low body leaves most of the spectrum at the log
+    floor and hides the harmonics, while noise through narrow resonators
+    can produce sizable peaks. So we render the LPC fit with each source
+    and keep the one with the smaller cepstral distance.
+    """
+    if voiced:
+        return "clicks"
+    f_hz, q = lpc_resonators(segment, k, cfg)
+    distances = {}
+    for source_type in ("clicks", "noise"):
+        source = make_source(cfg, rate_hz, source_type, seed=cfg["random_seed"])
+        model = render_reference(source, f_hz, q, cfg)
+        distances[source_type] = float(cepstral_distance(timbre_features(model, cfg), features))
+    return "clicks" if distances["clicks"] < distances["noise"] else "noise"
+
+
+def prepare_target(segment, cfg, k, source_type=None):
     """Estimate the rate, choose the source, and compute target features.
 
-    source_type=None decides from the voicing test; pass "clicks" or "noise"
+    source_type=None decides with choose_source; pass "clicks" or "noise"
     to force it. The model source has phase 0 and a fixed noise seed, so the
     loss is deterministic.
     """
     segment = np.asarray(segment, float)
+    features = np.asarray(timbre_features(jnp.asarray(segment), cfg))
     rate_hz, _, voiced = estimate_rate(segment, cfg)
     if source_type is None:
-        source_type = "clicks" if voiced else "noise"
+        source_type = choose_source(segment, features, rate_hz, voiced, k, cfg)
     source = make_source(cfg, rate_hz, source_type, phase_samples=0.0, seed=cfg["random_seed"])
-    features = np.asarray(timbre_features(jnp.asarray(segment), cfg))
     return Target(segment, features, rate_hz, source_type, source)
 
 

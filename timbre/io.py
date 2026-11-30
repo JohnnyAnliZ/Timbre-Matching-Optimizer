@@ -50,9 +50,15 @@ def pick_steady_segment(audio, cfg):
 
 
 def write_wav(path, audio, fs, peak=0.9):
-    """Write 16-bit PCM WAV, scaled so the largest sample is `peak`."""
+    """Write 16-bit PCM WAV.
+
+    With peak set, the audio is scaled so its largest sample is `peak`.
+    With peak=None it is written as is (clipped to [-1, 1]).
+    """
     audio = np.asarray(audio, float)
-    audio = peak * audio / max(np.max(np.abs(audio)), 1e-12)
+    if peak is not None:
+        audio = peak * audio / max(np.max(np.abs(audio)), 1e-12)
+    audio = np.clip(audio, -1.0, 1.0)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     soundfile.write(str(path), audio, fs, subtype="PCM_16")
 
