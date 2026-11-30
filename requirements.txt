@@ -1,0 +1,8 @@
+cma==4.6.0
+jax==0.12.1
+jaxlib==0.12.1
+numpy==2.5.5
+optax==0.2.9
+pytest==9.2.0
+scipy==1.18.1
+soundfile==0.14.0
