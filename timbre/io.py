@@ -7,7 +7,6 @@ import numpy as np
 import soundfile
 from scipy.signal import resample_poly
 
-from .analysis import estimate_rate
 
 
 def load_audio(path, fs):
@@ -60,13 +59,9 @@ def clip_steadiness(audio, cfg):
                        scores near 1; a single call in silence scores low)
         flux        -- median spectral flux of the loud windows (shape change
                        within a window; 0 = steady spectrum)
-        rate_spread -- interquartile range, in cents, of the estimated click
-                       rate over the loud windows that are voiced; 0 when fewer
-                       than 3 are voiced (pitch glides and several animals
-                       calling at different rates make this large)
-    score = flux + rate_spread / 1200 + max(0, 0.5 - coverage)
+    score = flux + max(0, 0.5 - coverage)
 
-    Returns a dict with the score and its three parts.
+    Returns a dict with the score and its two parts.
     """
     length = cfg["segment_len"]
     starts = np.arange(0, len(audio) - length + 1, length // 4)
@@ -75,13 +70,8 @@ def clip_steadiness(audio, cfg):
     loud = [w for w, e in zip(windows, energies) if e >= 0.25 * energies.max()]
     coverage = len(loud) / len(windows)
     flux = float(np.median([spectral_flux(w) for w in loud]))
-    rates = [rate for rate, _, voiced in (estimate_rate(w, cfg) for w in loud) if voiced]
-    rate_spread = 0.0
-    if len(rates) >= 3:
-        cents = 1200.0 * np.log2(np.asarray(rates))
-        rate_spread = float(np.percentile(cents, 75) - np.percentile(cents, 25))
-    score = flux + rate_spread / 1200.0 + max(0.0, 0.5 - coverage)
-    return {"score": score, "coverage": coverage, "flux": flux, "rate_spread_cents": rate_spread}
+    score = flux + max(0.0, 0.5 - coverage)
+    return {"score": score, "coverage": coverage, "flux": flux}
 
 
 def write_wav(path, audio, fs, peak=0.9):

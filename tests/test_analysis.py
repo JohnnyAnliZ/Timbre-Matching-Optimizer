@@ -35,22 +35,10 @@ def test_distance_sees_resonator_change(cfg):
     assert d > 1.0
 
 
-def test_rate_estimate_within_two_percent(cfg):
+def test_real_cepstrum_peaks_at_the_click_period(cfg):
+    """The plotted real cepstrum has its peak at quefrency fs / rate."""
     for rate in [110.0, 200.0, 333.0]:
-        estimate, _, _ = analysis.estimate_rate(_body(cfg, rate, phase=5.0), cfg)
-        assert abs(estimate - rate) / rate < 0.02
-
-
-def test_envelope_rate_of_pulsed_tone(cfg):
-    """A 3.1 kHz tone pulsed at 65 Hz (cricket-like): the envelope finds 65 Hz."""
-    t = np.arange(cfg["segment_len"]) / cfg["fs"]
-    x = np.maximum(0.0, np.sin(2 * np.pi * 65.0 * t)) ** 4 * np.sin(2 * np.pi * 3100.0 * t)
-    rate, confidence = analysis.envelope_rate(x, cfg)
-    assert abs(rate / 65.0 - 1) < 0.02 and confidence > cfg["envelope_threshold"]
-
-
-def test_noise_is_unvoiced(cfg):
-    source = synth.make_source(cfg, 0.0, source_type="noise", seed=1)
-    x = synth.render_reference(source, [800.0, 2600.0], [10.0, 13.0], cfg)
-    _, _, voiced = analysis.estimate_rate(x, cfg)
-    assert not voiced
+        cepstrum = analysis.real_cepstrum(_body(cfg, rate, phase=5.0), cfg)
+        q_lo, q_hi = int(cfg["fs"] / cfg["rate_max_hz"]), int(cfg["fs"] / cfg["rate_min_hz"])
+        peak = q_lo + int(np.argmax(cepstrum[q_lo:q_hi + 1]))
+        assert abs(peak - cfg["fs"] / rate) <= 1.5

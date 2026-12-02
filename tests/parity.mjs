@@ -1,7 +1,7 @@
 // Checks docs/js/*.js against Python reference outputs in tests/parity.json.
 // Run: node tests/parity.mjs   (after: python scripts/export_parity.py)
 import { readFileSync } from "node:fs";
-import { amplitudeEnvelope, cascadeDenominator, cepstralDistance, envelopeRate, estimateRate, logEnvelopeDb, makeSource, melCepstrum, realCepstrum, render, sectionGains, timbreFeatures } from "../docs/js/dsp.js";
+import { cascadeDenominator, cepstralDistance, logEnvelopeDb, makeSource, melCepstrum, realCepstrum, render, sectionGains, timbreFeatures } from "../docs/js/dsp.js";
 import { initTf, valueAndGrad } from "../docs/js/tfloss.js";
 import { lpcCoefficients, lpcResonators, toPhysical, toUnconstrained } from "../docs/js/fit.js";
 
@@ -28,13 +28,7 @@ ref.cases.forEach((c, i) => {
   const ceps = melCepstrum(Float64Array.from(c.segment), cfg);
   compare(`${tag} mel cepstrum`, Array.from(ceps), c.mel_cepstrum, 1e-9, false);
   compare(`${tag} envelope dB`, logEnvelopeDb(ceps, cfg).db, c.envelope_db, 1e-8, false);
-  const rate = estimateRate(Float64Array.from(c.segment), cfg);
-  compare(`${tag} rate estimate`, [rate.rateHz, rate.peak], [c.rate.rate_hz, c.rate.peak], 1e-9);
-  compare(`${tag} amplitude envelope`, amplitudeEnvelope(Float64Array.from(c.segment), cfg), c.envelope, 1e-9);
-  const env = envelopeRate(Float64Array.from(c.segment), cfg);
-  compare(`${tag} envelope rate`, [env.rateHz, env.confidence], [c.envelope_rate.rate_hz, c.envelope_rate.confidence], 1e-9);
   compare(`${tag} real cepstrum`, Array.from(realCepstrum(Float64Array.from(c.segment), cfg).subarray(0, c.real_cepstrum.length)), c.real_cepstrum, 1e-9, false);
-  if (rate.voiced !== c.rate.voiced) { failures++; console.log(`FAIL ${tag} voiced flag`); }
   const k = c.f_hz.length;
   compare(`${tag} LPC coefficients`, Array.from(lpcCoefficients(c.segment, 2 * k)), c.lpc_a, 1e-9);
   const res = lpcResonators(c.segment, k, cfg);

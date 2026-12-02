@@ -5,15 +5,14 @@ from timbre import synth
 from timbre.io import clip_steadiness
 
 
-def test_steady_clicks_score_better_than_glide(cfg):
-    """A constant click train is steadier than one whose rate glides 150 -> 400 Hz."""
+def test_steady_clicks_score_better_than_changing_body(cfg):
+    """A constant sound is steadier than one whose resonator glides 600 -> 2400 Hz."""
     steady = synth.render_reference(synth.make_source(cfg, 200.0, n_samples=24000), [900.0], [8.0], cfg, keep=20000)
     glide = np.concatenate([
-        synth.render_reference(synth.make_source(cfg, rate, n_samples=6000), [900.0], [8.0], cfg, keep=2000)
-        for rate in np.geomspace(150.0, 400.0, 10)])
+        synth.render_reference(synth.make_source(cfg, 200.0, n_samples=6000), [f], [8.0], cfg, keep=2000)
+        for f in np.geomspace(600.0, 2400.0, 10)])
     a, b = clip_steadiness(steady, cfg), clip_steadiness(glide, cfg)
     assert a["score"] < b["score"]
-    assert b["rate_spread_cents"] > 100
 
 
 def test_constant_sound_has_full_coverage(cfg):

@@ -194,7 +194,8 @@ export function cepstralDistance(a, b) {
 /**
  * Real cepstrum (inverse FFT of the log power spectrum), n_fft values; index =
  * quefrency in samples. A click train with period P samples peaks at index P.
- * Mirrors analysis.real_cepstrum (low floor rate_log_floor_rel).
+ * Mirrors analysis.real_cepstrum (low floor rate_log_floor_rel). Display only:
+ * the page plots it so the user can read the click rate off its peak.
  */
 export function realCepstrum(segment, cfg) {
   const power = powerSpectrum(segment, cfg), nfft = cfg.n_fft;
@@ -207,30 +208,6 @@ export function realCepstrum(segment, cfg) {
   }
   fft(re, im); // The log spectrum is real and even, so a forward FFT / n is the inverse FFT.
   return re.map((v) => v / nfft);
-}
-
-/**
- * Click rate from the real-cepstrum peak between fs/rate_max and fs/rate_min,
- * with the same multiple-period (octave error) check and parabolic refinement
- * as analysis.estimate_rate. Returns {rateHz, peak, peakIndex, voiced}.
- */
-export function estimateRate(segment, cfg) {
-  const ceps = realCepstrum(segment, cfg);
-  const qLo = Math.ceil(cfg.fs / cfg.rate_max_hz), qHi = Math.floor(cfg.fs / cfg.rate_min_hz);
-  let tallest = qLo;
-  for (let q = qLo; q <= qHi; q++) if (ceps[q] > ceps[tallest]) tallest = q;
-  let peak = tallest;
-  for (let d = 2; d <= 6; d++) {
-    const guess = Math.round(tallest / d);
-    if (guess - 1 < qLo) break;
-    let cand = guess - 1;
-    for (let q = guess; q <= guess + 1; q++) if (ceps[q] > ceps[cand]) cand = q;
-    if (ceps[cand] >= cfg.subharmonic_ratio * ceps[tallest]) peak = cand;
-  }
-  const [l, m, r] = [ceps[peak - 1], ceps[peak], ceps[peak + 1]];
-  const curve = l - 2 * m + r;
-  const offset = Math.min(0.5, Math.max(-0.5, curve < 0 ? 0.5 * (l - r) / curve : 0)); // vertex between neighbours
-  return { rateHz: cfg.fs / (peak + offset), peak: m, peakIndex: peak, voiced: m >= cfg.voicing_threshold };
 }
 
 /** Smooth envelope in dB from c0..cL at envelope_points positions; returns {freqs, db}. */
@@ -263,54 +240,4 @@ export function logSpectrumDb(segment, cfg, freqs) {
     out.push(best);
   }
   return out;
-}
-
-/**
- * Hilbert envelope with the mean removed (as analysis.amplitude_envelope):
- * FFT zero-padded to n_fft, keep DC and Nyquist, double bins 1..n/2-1, zero
- * the negative half, inverse FFT, magnitude.
- */
-export function amplitudeEnvelope(segment, cfg) {
-  const n = cfg.n_fft, re = new Float64Array(n), im = new Float64Array(n);
-  re.set(segment);
-  fft(re, im);
-  for (let i = 1; i < n; i++) {
-    const w = i < n / 2 ? 2 : i === n / 2 ? 1 : 0;
-    re[i] *= w; im[i] *= w;
-  }
-  // Inverse FFT via the conjugate trick: ifft(x) = conj(fft(conj(x))) / n.
-  for (let i = 0; i < n; i++) im[i] = -im[i];
-  fft(re, im);
-  const env = Array.from({ length: segment.length }, (_, i) => Math.hypot(re[i], im[i]) / n);
-  const mean = env.reduce((a, v) => a + v, 0) / env.length;
-  return env.map((v) => v - mean);
-}
-
-/**
- * Pulse rate from the envelope's normalized autocorrelation (as
- * analysis.envelope_rate): search after rho's first dip, take the first local
- * maximum reaching subharmonic_ratio times the tallest, refine with a
- * parabola. Returns {rateHz, confidence} (confidence 0 when there is no peak).
- */
-export function envelopeRate(segment, cfg) {
-  const env = amplitudeEnvelope(segment, cfg), n = env.length;
-  const lagLo = Math.ceil(cfg.fs / cfg.rate_max_hz), lagHi = Math.min(Math.floor(cfg.fs / cfg.rate_min_hz), Math.floor(n / 2));
-  const rho = new Float64Array(lagHi + 2);
-  rho[0] = 1;
-  for (let lag = 1; lag <= lagHi + 1; lag++) {
-    let ab = 0, aa = 0, bb = 0;
-    for (let i = 0; i + lag < n; i++) { ab += env[i] * env[i + lag]; aa += env[i] * env[i]; bb += env[i + lag] * env[i + lag]; }
-    rho[lag] = ab / Math.max(Math.sqrt(aa * bb), 1e-30);
-  }
-  let firstDip = 1;
-  while (firstDip < lagHi && !(rho[firstDip] <= rho[firstDip - 1] && rho[firstDip] < rho[firstDip + 1])) firstDip++;
-  const peaks = [];
-  for (let lag = Math.max(lagLo, firstDip + 1); lag <= lagHi; lag++) if (rho[lag] > rho[lag - 1] && rho[lag] >= rho[lag + 1]) peaks.push(lag);
-  const tallest = peaks.reduce((m, lag) => Math.max(m, rho[lag]), 0);
-  if (tallest <= 0) return { rateHz: NaN, confidence: 0 };
-  const peak = peaks.find((lag) => rho[lag] >= cfg.subharmonic_ratio * tallest);
-  const [l, m, r] = [rho[peak - 1], rho[peak], rho[peak + 1]];
-  const curve = l - 2 * m + r;
-  const offset = Math.min(0.5, Math.max(-0.5, curve < 0 ? 0.5 * (l - r) / curve : 0));
-  return { rateHz: cfg.fs / (peak + offset), confidence: m };
 }

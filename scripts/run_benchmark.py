@@ -1,7 +1,9 @@
 """Synthetic benchmark: how often does each method find the true resonators?
 
 For K in {1, 2, 3}: 30 random targets (rate 100-400 Hz, random click phase),
-10 random starts per target for CMA-ES and Adam. A fit succeeds when every
+10 random starts per target for CMA-ES and Adam. Every fit uses a click
+source at the target's true rate (phase 0), so only the resonators are
+searched for. A fit succeeds when every
 sorted frequency is within 25 cents of the truth.
 
 Writes docs/data/benchmark.json and prints a summary table.
@@ -45,7 +47,7 @@ def random_target(k, rng, cfg):
     rate_hz = rng.uniform(100.0, 400.0)
     phase = rng.uniform(0.0, cfg["fs"] / rate_hz)
     segment = render_reference(make_source(cfg, rate_hz, phase_samples=phase), f_hz, q, cfg, gain_db=gain_db)
-    return fit.prepare_target(segment, cfg, k), f_hz, q
+    return fit.prepare_target(segment, cfg, "clicks", rate_hz), f_hz, q
 
 
 def run_method(name, target, k, cfg, seed):

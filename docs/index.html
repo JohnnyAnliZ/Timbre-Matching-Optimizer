@@ -22,17 +22,20 @@
   <button id="playSel">Play selection</button>
 </p>
 <p>
+  <label>Source <select id="source"><option value="clicks" selected>click train</option><option value="noise">noise</option></select></label>
+  <label>Click rate (Hz) <input type="number" id="rate" min="20" max="2000" step="0.1" value="200"></label>
   <label>Resonators K <select id="k"><option>1</option><option>2</option><option selected>3</option><option>4</option></select></label>
   <button id="fit">Fit</button>
 </p>
-<p id="status">Load an audio file, drag on the waveform to select a section, then press Fit.</p>
+<p id="status">Load an audio file, drag on the waveform to select a section, choose the source (and click rate), then press Fit.</p>
+<p>You choose the excitation: a click train at the rate you set (the pulse or pitch rate you hear), or noise for hissing and breathy sounds. The page does not guess it. Fit searches only the resonators. Changing the source or rate afterwards re-renders the current match immediately; press Fit again to refit the resonators for it.</p>
 
 <h3>Match</h3>
 <canvas id="envPlot"></canvas>
 <h3>Cepstra</h3>
 <p><b>Timbre coefficients.</b> The 20 liftered mel-cepstral coefficients that the cepstral distance compares: the distance is the straight-line length of (target − match). Low coefficients describe the broad tilt of the spectrum, higher ones finer peaks and valleys. For an example, thin lines show every method's fit.</p>
 <canvas id="cepsPlot"></canvas>
-<p><b>Rate cepstrum.</b> The real cepstrum of the log spectrum against quefrency. Regular harmonics at rate R make a peak at 1000/R ms. Above the voicing threshold the source is a click train at that rate. A second detector measures how regularly the loudness envelope repeats; it finds pulsed tones such as crickets, whose cepstral peak is weak. When the two disagree, or neither is sure, the page tries the candidates and keeps the closest. A noise match has no peak.</p>
+<p><b>Rate cepstrum.</b> The real cepstrum of the log spectrum against quefrency. Regular harmonics at rate R make a peak at 1000/R ms, so a clear target peak suggests a click rate to try; the marker shows the rate you set. A tall peak at a very short quefrency can also come from the spectral envelope itself (for example a vowel's formants), not from the pitch. Pulsed tones such as crickets often show only a weak peak. Noise has no peak.</p>
 <canvas id="rateCepsPlot"></canvas>
 <table id="paramTable"></table>
 <p><button id="playTarget">Play target</button> <button id="playMatch">Play match</button></p>

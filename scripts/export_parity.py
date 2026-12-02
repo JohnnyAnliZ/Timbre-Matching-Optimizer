@@ -1,10 +1,9 @@
 """Reference outputs for the JavaScript parity test (tests/parity.mjs).
 
 For a few click-train cases (parallel resonators with gains), saves the
-section gains, rendered segment, mel cepstrum, envelope, both rate
-estimates (cepstrum and amplitude envelope), LPC coefficients and LPC
-resonators, plus the
-parameter mapping and one cepstral distance, the real cepstrum, and a
+section gains, rendered segment, mel cepstrum, envelope, real cepstrum,
+LPC coefficients and LPC resonators, plus the
+parameter mapping and one cepstral distance, and a
 JAX value_and_grad of the fitting loss for the TensorFlow.js loss to match.
 Noise renders are excluded because the two languages use different random
 generators.
@@ -16,8 +15,7 @@ import numpy as np
 from _common import REPO_ROOT
 import jax.numpy as jnp
 
-from timbre.analysis import (amplitude_envelope, cepstral_distance, envelope_rate, estimate_rate, log_envelope_db,
-                             mel_cepstrum, real_cepstrum, timbre_features)
+from timbre.analysis import cepstral_distance, log_envelope_db, mel_cepstrum, real_cepstrum, timbre_features
 from timbre.fit import loss_functions
 from timbre.config import load_config
 from timbre.io import write_json
@@ -41,19 +39,14 @@ def main():
         source = make_source(cfg, case["rate_hz"], phase_samples=case["phase"])
         segment = render_reference(source, case["f_hz"], case["q"], cfg, gain_db=case["gain_db"])
         cepstrum = np.asarray(mel_cepstrum(segment, cfg))
-        rate_hz, peak, voiced = estimate_rate(segment, cfg)
         lpc_f, lpc_q, lpc_gain = lpc_resonators(segment, k, cfg)
-        env_rate, env_conf = envelope_rate(segment, cfg)
         cases.append({
             **case,
             "denominator": cascade_denominator(case["f_hz"], case["q"], cfg["fs"]),
             "section_gains": section_gains(case["f_hz"], case["q"], case["gain_db"], cfg["fs"]),
-            "envelope": amplitude_envelope(segment, cfg),
-            "envelope_rate": {"rate_hz": env_rate, "confidence": env_conf},
             "segment": segment,
             "mel_cepstrum": cepstrum,
             "envelope_db": log_envelope_db(cepstrum, cfg)[1],
-            "rate": {"rate_hz": rate_hz, "peak": peak, "voiced": voiced},
             "real_cepstrum": real_cepstrum(segment, cfg)[:int(cfg["fs"] / cfg["rate_min_hz"]) + 2],
             "lpc_a": lpc_coefficients(segment, 2 * k),
             "lpc_f_hz": lpc_f, "lpc_q": lpc_q, "lpc_gain_db": lpc_gain,

@@ -46,14 +46,18 @@ python scripts/run_benchmark.py 5    # 5: targets per K instead of 30, for a qui
 python scripts/run_stress.py         # click-rate sweep 100-1600 Hz -> docs/data/stress.json
 python scripts/run_landscape.py      # loss vs. f1 slice -> docs/data/landscape.json
 python scripts/export_parity.py      # Python reference outputs for the JS parity test -> tests/parity.json
-python scripts/fit_local.py 3        # 3: K; fit your own files in data_raw/ (local only) -> data_raw/local_out/*.wav
+python scripts/fit_local.py "Voiceless_palato-alveolar_sibilant.ogg" --source noise --start 1.58 --length 0.28
+                                     # fit one of your own files in data_raw/ (local only) -> data_raw/local_out/*.wav
+                                     # --source clicks|noise: excitation (required); --rate HZ: click rate (needed with clicks)
+                                     # --k N: resonators (default 3); --start/--length S: selection in seconds (default: whole file)
 ```
 
-**Choosing the example clips.** `fetch_clips.py` scores every clip with `timbre.io.clip_steadiness` and keeps the steadiest 2 crickets, 1 insects and 1 frog clip, at most one per freesound recording. The score is the sum of three parts (lower is steadier):
+**Choosing the example clips.** `fetch_clips.py` scores every clip with `timbre.io.clip_steadiness` and keeps the steadiest 2 crickets, 1 insects and 1 frog clip, at most one per freesound recording. The score is the sum of two parts (lower is steadier):
 
 - the median spectral flux of the loud 0.25 s windows;
-- the spread of the click rate across those windows, in cents / 1200;
 - a penalty when less than half the clip is loud.
+
+(The clips now in `data_raw/esc50/clips.json` were ranked with an earlier score that also included the spread of an automatically estimated click rate.) Each example clip's source and click rate are written by hand in `CLIP_EXCITATION` in `scripts/run_examples.py`.
 
 All random draws use fixed seeds (`random_seed` in the config, plus fixed per-script seeds), so reruns give the same targets. Timings vary from machine to machine.
 
@@ -69,17 +73,17 @@ The pytest suites check that:
 - the JAX renderer matches `scipy.signal.lfilter`;
 - the parallel bank is the sum of its sections, and each section peaks at its own gain;
 - LPC recovers 800/2600 Hz within 1% at a 200 Hz click rate (on an all-pole signal, where LPC is exact);
-- the cepstral rate estimate is within 2%, and the envelope detector finds the 65 Hz pulse rate of a pulsed 3.1 kHz tone;
+- the real cepstrum (plotted on the page) peaks at the click period;
 - the cepstral distance is about 0 for identical input and ignores gain;
-- source detection works, including the pulsed tone;
+- the fit uses exactly the source type and click rate it is given, and rejects a click source without a rate;
 - refinement improves on LPC, and Adam from random starts recovers a three-resonator parallel body;
 - the parameter mapping round-trips and never breaks the bandwidth floor;
-- the steadiness score ranks a steady click train above a gliding one.
+- the steadiness score ranks a steady sound above one whose resonance glides.
 
 The parity test compares, between Python and JavaScript:
 
 - the filter coefficients, the section gains, the rendered audio and the mel cepstrum;
-- the spectral envelope, the cepstral rate estimate, the amplitude envelope and the envelope rate;
+- the spectral envelope;
 - the LPC coefficients, resonators and gains;
 - the cepstral distance and the parameter mapping;
 - the real cepstrum;
@@ -99,14 +103,7 @@ Push to GitHub, then open Settings → Pages and set Source to "Deploy from a br
 
 - **Synth:** resonator k has poles at radius `r = exp(-pi f_k / (Q_k fs))` and angle `2 pi f_k / fs`. The resonators run in parallel: `H(z) = sum_k g_k n_k / A_k(z)`, where `n_k = (1 - r)·sqrt(1 - 2r cos 2θ + r²)` makes section k peak at exactly `g_k` (its gain in dB is a fit parameter). Python renders in the frequency domain for JAX (tested against `lfilter`); JavaScript filters in the time domain.
 - **Timbre measure:** Hann window → |FFT|² → 40 area-normalized mel bands → log with a relative floor → orthonormal DCT → lifter. We keep c1..c20 and take the Euclidean distance.
-- **Rate and source** (`fit.choose_excitation`): two detectors.
-  - The real-cepstrum peak, with a check for multiples of the period. It's confident above `voicing_threshold`.
-  - The amplitude-envelope autocorrelation, searched after its first dip, taking the first peak near the tallest. It's confident above `envelope_threshold` and catches pulsed tones such as crickets, where the cepstral peak is weak.
-  - Rules:
-    - Agreeing or single confident detectors decide directly.
-    - Disagreeing ones are settled by rendering the LPC fit with each rate.
-    - With neither confident, a weak cepstral rate below `weak_cepstrum_min_rate_hz` means noise. Otherwise clicks and noise are compared the same way.
-  - On 300 random parallel bodies with click rates of 20–1600 Hz, this got every rate within 2%. It misclassified 3 of 300 noise cases.
+- **Source and click rate are inputs, not estimates.** The user chooses a click train at a given rate (20–2000 Hz) or noise, on the page or with `fit_local.py --source/--rate`. The fit then searches only the resonators. Synthetic experiments use each target's true rate. Automatic detection was removed because it failed on real sounds in ways the user could hear: a steady "sh" was called clicks, and a vowel's formant pattern was read as a 1200 Hz pitch instead of its ~125 Hz voice.
 - **Fitting:** 3K−1 unconstrained variables pass through a sigmoid onto bounds:
   - frequency on a log scale;
   - Q on a log scale in `[q_min, f / min_bandwidth_hz]`;
@@ -114,10 +111,11 @@ Push to GitHub, then open Settings → Pages and set Source to "Deploy from a br
   - LPC + refine uses optax L-BFGS (zoom line search, 60 iterations) with exact JAX gradients.
   - CMA-ES uses pycma with a vmapped, jitted population evaluation (10 starts × 600 evaluations).
   - Adam uses 10 starts × 300 steps, vmapped over starts.
-  - The browser uses LPC followed by 300 Adam steps (learning rate 0.1 with cosine decay) with exact gradients from TensorFlow.js. This takes about 0.5 s for a click source and 2.5 s for noise. On the synthetic examples it reaches the same distance as Python's L-BFGS.
+  - The browser runs Adam from several starts at once (300 steps, learning rate 0.1 with cosine decay), with exact gradients from TensorFlow.js, and keeps the best start. The starts are the LPC result plus random points uniform in [−2, 2] in the unconstrained space (as Python's random-start Adam): 16 starts for a click source (about 2 s), 4 for noise (about 9 s; its loss is costlier).
+    - On the first 10 benchmark K=3 targets, 16 starts recovered 5 (median distance 0.26) where the LPC start alone recovered none (median 13.4).
 - **Page cepstrum views:**
   - the 20 liftered coefficients the distance compares, for the target, the current match and every method;
-  - the real cepstrum, with the rate peak and the voicing threshold marked.
+  - the real cepstrum, with a marker at the click rate in use, to help choose the rate.
 
 ## Deviations from the original spec
 
@@ -130,9 +128,9 @@ Push to GitHub, then open Settings → Pages and set Source to "Deploy from a br
 - **Rate range 20–2000 Hz** (was 50–2000), so slow pulse trains such as a cricket chirping at 24 Hz are reachable.
 - **Two log floors:**
   - The timbre analysis uses `log_floor_rel = 1e-4` (−40 dB). With a deeper floor, the near-empty valleys between harmonics dominated the distance: a 0.1% rate error cost as much as a 25-cent resonator error.
-  - Rate estimation and the plotted spectrum use `rate_log_floor_rel = 1e-8`, so harmonics in quiet regions still count.
-- **Source decision:** a cepstral-peak threshold alone could not separate clicks from noise. Low bodies hide the harmonics, and noise through narrow resonators makes tall peaks. Crickets showed a third failure: a narrow tone pulsed at a rate gives a weak cepstral peak at the wrong rate (half the tone frequency). Hence the second, envelope-based detector and the decision rules above.
-- **Fast-click stress test:** the source is declared as clicks, so the test isolates the resonator fit. The rate is still estimated. Above about 800 Hz the voicing test alone would often call fast clicks noise, because the harmonics are too sparse in 0.25 s.
+  - The plotted real cepstrum and spectrum use `rate_log_floor_rel = 1e-8`, so harmonics in quiet regions still show.
+- **No automatic source decision:** earlier versions estimated the rate and detected the source automatically. Several detectors were tried (a cepstral peak with a voicing threshold, an amplitude-envelope rhythm detector, and comparing candidate excitations by fit distance). They worked on synthetic sounds but kept failing on real recordings, so the excitation is now chosen by the user.
+- **Fast-click stress test:** the fits use a click source at the true rate, so the test isolates the resonator fit.
 - **Parallel resonators instead of a cascade** (requested after the first version): each resonator now has its own peak gain, which is fitted. The overall level is still set after fitting by matching RMS level. The page has f, Q and gain sliders per resonator plus one Level slider.
   - **Effect on LPC:** LPC fits an all-pole model. That is exact for a cascade but not for a parallel bank, whose sum has zeros (dips between peaks). LPC alone and LPC + refine became much less reliable for K ≥ 2 (see the benchmark), while random-start methods are less affected.
   - **The spec's LPC test** (800/2600 Hz within 1%) now runs on an all-pole signal.

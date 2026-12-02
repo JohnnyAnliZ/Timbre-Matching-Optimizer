@@ -35,6 +35,14 @@ SYNTHETIC = [
      "q": [6.0, 12.0, 20.0], "gain_db": [0.0, -4.0, -10.0], "rate_hz": 120.0},
 ]
 REAL_K = 3
+# Excitation of each real clip, chosen by listening and from the page's rate
+# cepstrum (nothing is estimated automatically): source type and click rate.
+CLIP_EXCITATION = {
+    "5-216213-A-13.wav": ("clicks", 24.35),   # crickets: pulses at ~24 Hz
+    "2-83270-A-13.wav": ("clicks", 64.45),    # crickets: pulses at ~64 Hz
+    "1-80785-A-7.wav": ("noise", None),       # insects: buzz without clear harmonics
+    "5-187201-A-4.wav": ("clicks", 1386.0),   # frog: peak clusters near 1.39 and 2.77 kHz
+}
 METHOD_SLUGS = {"LPC": "lpc", "LPC + refine": "refine", "CMA-ES": "cmaes", "Adam (random)": "adam"}
 
 
@@ -47,17 +55,17 @@ def matched_envelope(target, result, target_c0, cfg):
 
 
 def render_long(target, result, cfg):
-    """play_seconds of the model output with the target's estimated rate and source."""
+    """play_seconds of the model output with the target's rate and source."""
     n_play = int(cfg["fs"] * cfg["play_seconds"])
     source = make_source(cfg, target.rate_hz, target.source_type, seed=cfg["random_seed"],
                          n_samples=cfg["warmup_len"] + n_play)
     return render_reference(source, result.f_hz, result.q, cfg, gain_db=result.gain_db, keep=n_play)
 
 
-def export_example(meta, target_play, k, cfg, truth=None, credit=None, segment_start_s=0.0):
-    """Fit all methods to one example and write its JSON and WAV files."""
+def export_example(meta, target_play, k, cfg, source_type, rate_hz, truth=None, credit=None, segment_start_s=0.0):
+    """Fit all methods to one example (with the given excitation) and write its JSON and WAV files."""
     segment = target_play[:cfg["segment_len"]]
-    target = fit.prepare_target(segment, cfg, k)
+    target = fit.prepare_target(segment, cfg, source_type, rate_hz)
     target_cepstrum = np.asarray(mel_cepstrum(segment, cfg))
     freqs, target_envelope = log_envelope_db(target_cepstrum, cfg)
 
@@ -112,11 +120,14 @@ def main():
         source = make_source(cfg, meta["rate_hz"], phase_samples=5.0, n_samples=cfg["warmup_len"] + n_play)
         target_play = render_reference(source, meta["f_hz"], meta["q"], cfg, gain_db=meta["gain_db"], keep=n_play)
         truth = {"f_hz": meta["f_hz"], "q": meta["q"], "gain_db": meta["gain_db"], "rate_hz": meta["rate_hz"]}
-        index.append(export_example(meta, target_play, meta["k"], cfg, truth=truth))
+        index.append(export_example(meta, target_play, meta["k"], cfg, "clicks", meta["rate_hz"], truth=truth))
 
     clips_file = RAW_DATA / "esc50" / "clips.json"
     if clips_file.exists():
         for clip in json.loads(clips_file.read_text()):
+            if clip["filename"] not in CLIP_EXCITATION:
+                print(f"Skipping {clip['filename']}: add its source and rate to CLIP_EXCITATION.")
+                continue
             audio = load_audio(RAW_DATA / "esc50" / clip["filename"], cfg["fs"])
             start = pick_steady_segment(audio, cfg)
             target_play = audio[start:start + n_play]
@@ -127,7 +138,7 @@ def main():
                     "title": f"ESC-50 {clip['category']}: {clip['filename']}"}
             print(meta["title"], "segment at", round(start / cfg["fs"], 2), "s")
             credit = {"filename": clip["filename"], "freesound_id": clip["freesound_id"]}
-            index.append(export_example(meta, target_play, REAL_K, cfg, credit=credit,
+            index.append(export_example(meta, target_play, REAL_K, cfg, *CLIP_EXCITATION[clip["filename"]], credit=credit,
                                         segment_start_s=start / cfg["fs"]))
     else:
         print("No ESC-50 clips found; run scripts/fetch_clips.py for the real examples.")

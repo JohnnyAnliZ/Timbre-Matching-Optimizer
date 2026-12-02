@@ -1,7 +1,7 @@
-// LPC, rate/source choice and the browser fit (LPC start, then Adam via tfloss.js).
+// LPC, target preparation and the browser fit (LPC start, then Adam via tfloss.js).
 // Mirrors timbre/lpc.py, timbre/params.py and timbre/fit.py (prepare_target).
 // No DOM code; Node's tests/parity.mjs imports this file.
-import { cepstralDistance, envelopeRate, estimateRate, makeSource, powerSpectrum, render, timbreFeatures } from "./dsp.js";
+import { cepstralDistance, makeSource, powerSpectrum, render, timbreFeatures } from "./dsp.js";
 import { adamRefine } from "./tfloss.js";
 
 /** r[k] = sum_n x[n] x[n+k], k = 0..maxLag. */
@@ -135,37 +135,14 @@ export function modelDistance(cfg, source, f, q, g, targetFeatures) {
 }
 
 /**
- * Source type and click rate, as fit.choose_excitation: two rate detectors
- * (cepstrum, confident above voicing_threshold; amplitude envelope, confident
- * above envelope_threshold).
- *   cepstrum confident, envelope not or agreeing (< 50 cents) -> clicks at the cepstral rate
- *   only the envelope confident                              -> clicks at the envelope rate
- *   both confident, disagreeing                              -> clicks at either rate
- *   neither, weak cepstral rate < weak_cepstrum_min_rate_hz  -> noise
- *   neither                                                  -> clicks at the cepstral rate, or noise
- * Two candidates are settled by rendering the LPC fit with each and keeping
- * the smaller cepstral distance. Returns {sourceType, rateHz}.
+ * Target features plus the model's source, for the excitation the user chose
+ * (as fit.prepare_target): sourceType "clicks" with rateHz, or "noise".
  */
-export function chooseExcitation(segment, features, k, cfg) {
-  const cep = estimateRate(segment, cfg), env = envelopeRate(segment, cfg);
-  const envOk = env.confidence >= cfg.envelope_threshold;
-  const agree = envOk && Math.abs(1200 * Math.log2(cep.rateHz / env.rateHz)) < 50;
-  if (cep.voiced && (agree || !envOk)) return { sourceType: "clicks", rateHz: cep.rateHz };
-  if (envOk && !cep.voiced) return { sourceType: "clicks", rateHz: env.rateHz };
-  if (!cep.voiced && cep.rateHz < cfg.weak_cepstrum_min_rate_hz) return { sourceType: "noise", rateHz: cep.rateHz };
-  const candidates = cep.voiced
-    ? [{ sourceType: "clicks", rateHz: cep.rateHz }, { sourceType: "clicks", rateHz: env.rateHz }]
-    : [{ sourceType: "clicks", rateHz: cep.rateHz }, { sourceType: "noise", rateHz: cep.rateHz }];
-  const init = lpcResonators(segment, k, cfg);
-  const distance = (c) => modelDistance(cfg, makeSource(cfg, c.rateHz, c.sourceType), init.f, init.q, init.g, features);
-  return distance(candidates[0]) <= distance(candidates[1]) ? candidates[0] : candidates[1];
-}
-
-/** Excitation, source signal and features of a target segment (as fit.prepare_target). */
-export function prepareTarget(segment, cfg, k) {
-  const features = timbreFeatures(segment, cfg);
-  const { sourceType, rateHz } = chooseExcitation(segment, features, k, cfg);
-  return { features, rateHz, sourceType, source: makeSource(cfg, rateHz, sourceType) };
+export function prepareTarget(segment, cfg, sourceType, rateHz) {
+  if (sourceType !== "clicks" && sourceType !== "noise") throw new Error(`Unknown source type "${sourceType}".`);
+  if (sourceType === "clicks" && !(rateHz > 0)) throw new Error("A click source needs a positive rate.");
+  const rate = sourceType === "clicks" ? rateHz : 0;
+  return { features: timbreFeatures(segment, cfg), rateHz: rate, sourceType, source: makeSource(cfg, rate, sourceType) };
 }
 
 /**
@@ -191,24 +168,47 @@ export function pickSteadySegment(x, cfg) {
   return best.s;
 }
 
+/** Deterministic uniform numbers in [0, 1) (mulberry32), so a fit is repeatable. */
+function uniform(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 /**
- * Full browser fit: rate + source -> LPC -> Adam on the cepstral distance with
- * exact TensorFlow.js gradients (tfloss.js). The reported distance is the
- * float64 time-domain loss (modelDistance), the same one Python reports.
- * Returns {rateHz, sourceType, lpc: {f, q, g, distance}, refined: {f, q, g, distance}, steps, timeS};
+ * Full browser fit with the user's excitation ({sourceType, rateHz}):
+ * multistart Adam on the cepstral distance with exact TensorFlow.js
+ * gradients (tfloss.js). Starts: the LPC result plus browser_adam_starts - 1
+ * (browser_adam_starts_noise - 1 for noise, whose loss costs ~2 s per start)
+ * random points, uniform in [-2, 2] in the unconstrained space (as Python's
+ * fit_adam_random), all run together; the best one wins. The reported
+ * distance is the float64 time-domain loss (modelDistance), the same one
+ * Python reports.
+ * Returns {rateHz, sourceType, lpc: {f, q, g, distance}, refined: {f, q, g, distance}, starts, fromLpc, steps, timeS};
+ * fromLpc says whether the winning start was the LPC one.
  * g = peak gains in dB, the loudest resonator at 0 dB.
  */
-export async function fitSegment(segment, k, cfg, onProgress) {
+export async function fitSegment(segment, k, cfg, { sourceType, rateHz }, onProgress) {
   const t0 = performance.now();
-  const target = prepareTarget(segment, cfg, k);
+  const target = prepareTarget(segment, cfg, sourceType, rateHz);
   const init = lpcResonators(segment, k, cfg);
   const lpc = { ...init, distance: modelDistance(cfg, target.source, init.f, init.q, init.g, target.features) };
+  const random = uniform(cfg.random_seed + 1);
+  const starts = [Array.from(toUnconstrained(init.f, init.q, init.g, cfg)),
+    ...Array.from({ length: (sourceType === "noise" ? cfg.browser_adam_starts_noise : cfg.browser_adam_starts) - 1 }, () => Array.from({ length: 3 * k - 1 }, () => 4 * random() - 2))];
   const result = await adamRefine(cfg, k, { sourceType: target.sourceType, rateHz: target.rateHz }, target.features,
-    toUnconstrained(init.f, init.q, init.g, cfg), { steps: cfg.browser_adam_steps, learningRate: cfg.browser_adam_lr, onProgress });
+    starts, { steps: cfg.browser_adam_steps, learningRate: cfg.browser_adam_lr, onProgress });
   const p = toPhysical(result.u, k, cfg);
   const order = p.f.map((_, i) => i).sort((i, j) => p.f[i] - p.f[j]);
   const loudest = Math.max(...p.g);
   const f = order.map((i) => p.f[i]), q = order.map((i) => p.q[i]), g = order.map((i) => p.g[i] - loudest);
   const refined = { f, q, g, distance: modelDistance(cfg, target.source, f, q, g, target.features) };
-  return { rateHz: target.rateHz, sourceType: target.sourceType, lpc, refined, steps: result.steps, timeS: (performance.now() - t0) / 1000 };
+  const fromLpc = result.values[0] === result.value;
+  return { rateHz: target.rateHz, sourceType: target.sourceType, lpc, refined, starts: starts.length, fromLpc,
+    steps: result.steps, timeS: (performance.now() - t0) / 1000 };
 }

@@ -52,11 +52,11 @@ def main():
             chosen.append(clip)
             used_recordings.add(clip["freesound_id"])
 
-    print(f"{'file':20s} {'category':9s} {'score':>6s} {'cover':>6s} {'flux':>6s} {'spread':>7s}")
+    print(f"{'file':20s} {'category':9s} {'score':>6s} {'cover':>6s} {'flux':>6s}")
     for clip in scored[:15]:
         mark = "  <- chosen" if clip in chosen else ""
         print(f"{clip['filename']:20s} {clip['category']:9s} {clip['score']:6.3f} {clip['coverage']:6.2f} "
-              f"{clip['flux']:6.3f} {clip['rate_spread_cents']:6.0f}c{mark}")
+              f"{clip['flux']:6.3f}{mark}")
     for clip in chosen:
         if clip not in scored[:15]:
             print(f"{clip['filename']:20s} {clip['category']:9s} {clip['score']:6.3f}  <- chosen (category quota)")

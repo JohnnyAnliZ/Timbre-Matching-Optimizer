@@ -3,8 +3,8 @@
 All methods share the same objective: render the model (K parallel
 resonators with their own gains, see synth.py) with the target's estimated
 click rate (or noise), run the same analysis on model and target, and take
-the cepstral distance (see analysis.py). The rate and source type are chosen
-once (choose_excitation) and held fixed.
+the cepstral distance (see analysis.py). The source type and click rate are
+given by the caller (prepare_target) and held fixed.
 
     fit_lpc          -- LPC of order 2K, resonators from the polynomial roots.
     fit_lpc_refine   -- start at the LPC result, then L-BFGS (optax) on the
@@ -26,7 +26,7 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-from .analysis import cepstral_distance, envelope_rate, estimate_rate, timbre_features
+from .analysis import cepstral_distance, timbre_features
 from .lpc import lpc_resonators
 from .params import n_params, sort_by_frequency, to_physical, to_unconstrained
 from .synth import make_source, render_jax, render_reference
@@ -62,70 +62,21 @@ class FitResult:
     runs: list = field(default_factory=list)
 
 
-def lpc_fit_distance(segment, features, source_type, rate_hz, k, cfg):
-    """Cepstral distance of the LPC resonators rendered with a given excitation."""
-    f_hz, q, gain_db = lpc_resonators(segment, k, cfg)
-    source = make_source(cfg, rate_hz, source_type, seed=cfg["random_seed"])
-    model = render_reference(source, f_hz, q, cfg, gain_db=gain_db)
-    return float(cepstral_distance(timbre_features(model, cfg), features))
+def prepare_target(segment, cfg, source_type, rate_hz=None):
+    """Target features plus the model's excitation, as given by the caller.
 
-
-def choose_excitation(segment, features, k, cfg):
-    """Choose the source ("clicks" or "noise") and the click rate.
-
-    Two rate detectors, each with a confidence:
-      cepstrum (estimate_rate)  -- regular harmonics across the spectrum;
-                                   confident when its peak >= voicing_threshold.
-      envelope (envelope_rate)  -- the loudness outline repeats; catches a
-                                   narrow tone pulsed at a rate (crickets),
-                                   where the cepstrum fails; confident when
-                                   its correlation >= envelope_threshold.
-    Decision:
-      cepstrum confident, envelope not or agreeing (within 50 cents)
-                                    -> clicks at the cepstral rate
-      both confident, disagreeing   -> clicks at either rate
-      only the envelope confident   -> clicks at the envelope rate (noise
-                                       envelopes stay far below the threshold)
-      neither, cepstral rate below weak_cepstrum_min_rate_hz
-                                    -> noise (a weak peak at a slow rate is
-                                       usually chance: slow click trains are
-                                       caught by the envelope instead)
-      neither                       -> clicks at the cepstral rate, or noise
-    With two candidates, the LPC resonators are rendered with each and the
-    candidate with the smaller cepstral distance wins.
-
-    Returns (source_type, rate_hz).
+    source_type is "clicks" or "noise"; rate_hz is the click rate (required
+    for clicks, ignored for noise). Nothing is estimated from the audio. The
+    model source has phase 0 and a fixed noise seed, so the loss is
+    deterministic.
     """
-    cep_rate, _, cep_ok = estimate_rate(segment, cfg)
-    env_rate, env_conf = envelope_rate(segment, cfg)
-    env_ok = env_conf >= cfg["envelope_threshold"]
-    agree = env_ok and abs(1200.0 * np.log2(cep_rate / env_rate)) < 50.0
-    if cep_ok and (agree or not env_ok):
-        return "clicks", cep_rate
-    if env_ok and not cep_ok:
-        return "clicks", env_rate
-    if cep_ok:
-        candidates = [("clicks", cep_rate), ("clicks", env_rate)]
-    elif cep_rate < cfg["weak_cepstrum_min_rate_hz"]:
-        return "noise", cep_rate
-    else:
-        candidates = [("clicks", cep_rate), ("noise", cep_rate)]
-    return min(candidates, key=lambda c: lpc_fit_distance(segment, features, c[0], c[1], k, cfg))
-
-
-def prepare_target(segment, cfg, k, source_type=None):
-    """Choose the excitation and compute the target features.
-
-    source_type=None decides with choose_excitation; pass "clicks" or
-    "noise" to force the source type (the rate is still chosen
-    automatically). The model source has phase 0 and a fixed noise seed, so
-    the loss is deterministic.
-    """
+    if source_type not in ("clicks", "noise"):
+        raise ValueError(f"source_type must be 'clicks' or 'noise', not {source_type!r}")
+    if source_type == "clicks" and not (rate_hz and rate_hz > 0):
+        raise ValueError("a click source needs a positive rate_hz")
+    rate_hz = float(rate_hz) if source_type == "clicks" else 0.0
     segment = np.asarray(segment, float)
     features = np.asarray(timbre_features(jnp.asarray(segment), cfg))
-    chosen_type, rate_hz = choose_excitation(segment, features, k, cfg)
-    if source_type is None:
-        source_type = chosen_type
     source = make_source(cfg, rate_hz, source_type, phase_samples=0.0, seed=cfg["random_seed"])
     return Target(segment, features, rate_hz, source_type, source)
 

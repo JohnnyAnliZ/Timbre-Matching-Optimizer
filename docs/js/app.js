@@ -133,20 +133,50 @@ async function onFit() {
   const offset = pickSteadySegment(samples, cfg);
   const segment = Float64Array.from(samples.subarray(offset, offset + cfg.segment_len));
   const k = +$("k").value;
+  const excitation = readExcitation();
+  if (!excitation) return;
   $("fit").disabled = true;
   try {
-    const result = await fitSegment(segment, k, cfg, (n, best) =>
-      status(`Fitting with Adam (TensorFlow.js gradients)... step ${n} / ${cfg.browser_adam_steps}, best distance ${fmt(best)}`));
+    const result = await fitSegment(segment, k, cfg, excitation, (n, best) =>
+      status(`Fitting with Adam from ${excitation.sourceType === "noise" ? cfg.browser_adam_starts_noise : cfg.browser_adam_starts} starts at once (TensorFlow.js gradients)... step ${n} / ${cfg.browser_adam_steps}, best distance ${fmt(best)}`));
     loadMatch({
       segment, k, rate: result.rateHz, source: result.sourceType, f: result.refined.f, q: result.refined.q, g: result.refined.g,
       playTarget: samples, methodFeatures: null,
-      note: `LPC start: distance ${fmt(result.lpc.distance)} (f = ${result.lpc.f.map((v) => v.toFixed(0)).join(", ")} Hz). After Adam: ${fmt(result.refined.distance)}.`,
+      note: `LPC alone: distance ${fmt(result.lpc.distance)} (f = ${result.lpc.f.map((v) => v.toFixed(0)).join(", ")} Hz). After Adam from ${result.starts} starts: ${fmt(result.refined.distance)} (best start: ${result.fromLpc ? "the LPC one" : "a random one"}).`,
     });
-    status(`Fitted K=${k} in ${result.timeS.toFixed(1)} s (${result.steps} Adam steps), using the steadiest 0.25 s at ${(selection.start + offset / cfg.fs).toFixed(2)} s.`);
+    status(`Fitted K=${k} in ${result.timeS.toFixed(1)} s (${result.starts} starts x ${result.steps} Adam steps), using the steadiest 0.25 s at ${(selection.start + offset / cfg.fs).toFixed(2)} s.`);
   } catch (err) {
     status(`Fit failed: ${err.message}`, true);
   }
   $("fit").disabled = false;
+}
+
+/** The source type and click rate from the controls, or null (with a message) when the rate is invalid. */
+function readExcitation() {
+  const sourceType = $("source").value, rateHz = +$("rate").value;
+  if (sourceType === "clicks" && !(rateHz >= cfg.rate_min_hz && rateHz <= cfg.rate_max_hz)) {
+    status(`Click rate must be between ${cfg.rate_min_hz} and ${cfg.rate_max_hz} Hz.`, true);
+    return null;
+  }
+  return { sourceType, rateHz: sourceType === "clicks" ? rateHz : 0 };
+}
+
+/** Show an excitation in the controls (after a fit or when an example loads). */
+function showExcitation(sourceType, rateHz) {
+  $("source").value = sourceType;
+  if (sourceType === "clicks") $("rate").value = +rateHz.toFixed(2);
+  $("rate").disabled = sourceType !== "clicks";
+}
+
+/** Source or rate changed: re-render the current match with it (no refit). */
+function onExcitationChange() {
+  $("rate").disabled = $("source").value !== "clicks";
+  const excitation = readExcitation();
+  if (!excitation || !match.segment) return;
+  match.source = excitation.sourceType;
+  if (excitation.sourceType === "clicks") match.rate = excitation.rateHz;
+  updateMatch();
+  status("Excitation changed: the match is re-rendered with the same resonators. Press Fit to refit them.");
 }
 
 // ---------- Match display and editing ----------
@@ -166,7 +196,7 @@ function loadMatch(m) {
   match.envelope = dsp.logEnvelopeDb(match.targetCeps, cfg);
   match.spectrum = dsp.logSpectrumDb(match.segment, cfg, match.envelope.freqs);
   match.targetRateCeps = dsp.realCepstrum(match.segment, cfg);
-  match.targetRate = dsp.estimateRate(match.segment, cfg);
+  showExcitation(match.source, match.rate);
   buildSliders();
   updateMatch();
 }
@@ -199,8 +229,8 @@ const METHOD_COLORS = { "LPC": "--c3", "LPC + refine": "--c4", "CMA-ES": "--c5",
  * The two cepstrum views for the current match:
  *  - timbre coefficients: liftered c1..cL of target, match and (for examples)
  *    every method; the cepstral distance is the length of target - match;
- *  - rate cepstrum: real cepstrum vs. quefrency, with the target's chosen
- *    peak and the voicing threshold (clicks above it).
+ *  - rate cepstrum: real cepstrum vs. quefrency, with a marker at the
+ *    click rate in use (none for noise).
  */
 function drawCepstra(model) {
   const n = Array.from({ length: cfg.n_ceps }, (_, i) => i + 1);
@@ -216,15 +246,14 @@ function drawCepstra(model) {
   const ms = Array.from({ length: qHi - qLo + 1 }, (_, i) => (qLo + i) / cfg.fs * 1000);
   const cut = (c) => Array.from(c.subarray(qLo, qHi + 1));
   const target = cut(match.targetRateCeps), matched = cut(dsp.realCepstrum(model, cfg));
-  const peak = match.targetRate;
-  const yMax = Math.max(cfg.voicing_threshold * 1.3, ...target, ...matched);
+  const yMax = Math.max(0.2, ...target, ...matched) * 1.1;
+  const markers = match.source === "clicks" ? [{ x: 1000 / match.rate, label: `click rate ${match.rate.toFixed(1)} Hz` }] : [];
   redraw.rateCeps = () => linePlot($("rateCepsPlot"), [
     { x: ms, y: target, label: "target", color: "--c1", width: 1.5 },
     { x: ms, y: matched, label: "current match", color: "--c2", width: 1, dash: [6, 3] },
   ], {
     xRange: [ms[0], ms[ms.length - 1]], yRange: [Math.min(-0.1, ...target, ...matched), yMax], xLabel: "quefrency (ms) = 1000 / rate (Hz)", yLabel: "cepstrum",
-    markers: [{ x: peak.peakIndex / cfg.fs * 1000, label: `peak: ${peak.rateHz.toFixed(1)} Hz${peak.voiced ? " (clicks)" : ""}` }],
-    hlines: [{ y: cfg.voicing_threshold, label: "voicing threshold" }],
+    markers,
   });
   redraw.rateCeps();
 }
@@ -246,13 +275,6 @@ function slider(label, value, lo, hi, onInput, { log = true, unit = "" } = {}) {
 
 function buildSliders() {
   $("sliders").innerHTML = "";
-  const source = document.createElement("label");
-  source.innerHTML = `Source <select><option value="clicks">clicks</option><option value="noise">noise</option></select>`;
-  const select = source.querySelector("select");
-  select.value = match.source;
-  select.addEventListener("change", () => { match.source = select.value; updateMatch(); });
-  $("sliders").append(source);
-  slider("Click rate", match.rate, cfg.rate_min_hz, cfg.rate_max_hz, (v) => (match.rate = v), { unit: "Hz" });
   // Q is capped at f / min_bandwidth_hz (the bandwidth floor): moving f down
   // pulls Q down with it, and the Q slider stops at the cap.
   const ceiling = (i) => match.f[i] / cfg.min_bandwidth_hz;
@@ -292,7 +314,7 @@ async function loadExample(entry) {
     const source = dsp.makeSource(cfg, ex.rate_hz, ex.source_type);
     const methodFeatures = Object.fromEntries(ex.methods.map((m) => [m.name, dsp.timbreFeatures(dsp.render(cfg, source, m.f_hz, m.q, m.gain_db), cfg)]));
     const useMethod = (m) => loadMatch({
-      segment: Float64Array.from(wav.subarray(0, cfg.segment_len)), rate: ex.rate_hz, source: ex.source_type, methodFeatures,
+      segment: Float64Array.from(wav.subarray(0, cfg.segment_len)), rate: ex.source_type === "clicks" ? ex.rate_hz : match.rate, source: ex.source_type, methodFeatures,
       f: m.f_hz, q: m.q, g: m.gain_db, playTarget: wav, note: `${ex.title}: ${m.name} result (Python distance ${fmt(m.distance)}).`,
     });
     useMethod(ex.methods.find((m) => m.name === "LPC + refine") || ex.methods[0]);
@@ -301,7 +323,8 @@ async function loadExample(entry) {
     const rows = ex.methods.map((m, i) => [m.name, m.f_hz.map((v) => v.toFixed(0)).join(", "), fmt(m.distance),
       ...(ex.truth ? [Math.max(...m.cents).toFixed(1)] : []), m.time_s.toFixed(2), m.evals,
       `<button data-play="${i}">Play</button> <button data-edit="${i}">Edit</button>`]);
-    $("methodTable").innerHTML = `<caption>${truth}Estimated rate ${ex.rate_hz.toFixed(1)} Hz, source: ${ex.source_type}.</caption>` + tableHtml(headers, rows);
+    const excitation = ex.source_type === "clicks" ? `clicks at ${ex.rate_hz.toFixed(1)} Hz` : "noise";
+    $("methodTable").innerHTML = `<caption>${truth}Excitation used for every method: ${excitation}.</caption>` + tableHtml(headers, rows);
     $("methodTable").querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
       const m = ex.methods[+(b.dataset.play ?? b.dataset.edit)];
       if (b.dataset.edit !== undefined) return useMethod(m);
@@ -349,6 +372,9 @@ async function main() {
   setupSelection();
   drawWave();
   $("fit").addEventListener("click", onFit);
+  $("rate").min = cfg.rate_min_hz; $("rate").max = cfg.rate_max_hz;
+  $("source").addEventListener("change", onExcitationChange);
+  $("rate").addEventListener("change", onExcitationChange);
   $("playMatch").addEventListener("click", playMatch);
   $("playTarget").addEventListener("click", () => (match.playTarget ? play(match.playTarget) : status("Nothing loaded yet.", true)));
   window.addEventListener("resize", () => { drawWave(); Object.values(redraw).forEach((f) => f()); });
