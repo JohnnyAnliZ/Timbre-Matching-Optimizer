@@ -10,7 +10,7 @@
 <body>
 <main>
 <h1>Matching creature timbre with a source–resonator synthesizer</h1>
-<p>Many insect and animal calls can be imitated by a simple synthesizer: a <b>source</b> (a train of clicks, or noise) excites a few <b>resonators</b>, each with a center frequency and a sharpness Q. The resonators shape the spectral envelope, which we hear as timbre.</p>
+<p>Many insect and animal calls can be imitated by a simple synthesizer: a <b>source</b> (a train of clicks, or noise) excites a few <b>resonators</b> side by side, each with a center frequency, a sharpness Q and its own gain. Their outputs add up to the spectral envelope, which we hear as timbre.</p>
 <p>We measure timbre with the <b>cepstral distance</b>: compare the smoothed shapes of two log mel spectra and ignore loudness and pitch. Fitting the synth means finding resonator settings that minimize this distance. Try it on your own sound below.</p>
 
 <h2>Try it yourself</h2>
@@ -32,7 +32,7 @@
 <h3>Cepstra</h3>
 <p><b>Timbre coefficients.</b> The 20 liftered mel-cepstral coefficients that the cepstral distance compares: the distance is the straight-line length of (target − match). Low coefficients describe the broad tilt of the spectrum, higher ones finer peaks and valleys. For an example, thin lines show every method's fit.</p>
 <canvas id="cepsPlot"></canvas>
-<p><b>Rate cepstrum.</b> The real cepstrum of the log spectrum against quefrency. Regular harmonics at rate R make a peak at 1000/R ms. Above the voicing threshold the source is a click train at that rate; below it the page compares clicks and noise and keeps the closer one. A noise match has no peak.</p>
+<p><b>Rate cepstrum.</b> The real cepstrum of the log spectrum against quefrency. Regular harmonics at rate R make a peak at 1000/R ms. Above the voicing threshold the source is a click train at that rate. A second detector measures how regularly the loudness envelope repeats; it finds pulsed tones such as crickets, whose cepstral peak is weak. When the two disagree, or neither is sure, the page tries the candidates and keeps the closest. A noise match has no peak.</p>
 <canvas id="rateCepsPlot"></canvas>
 <table id="paramTable"></table>
 <p><button id="playTarget">Play target</button> <button id="playMatch">Play match</button></p>

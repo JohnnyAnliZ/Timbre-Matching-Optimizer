@@ -3,7 +3,8 @@
 // The browser cannot afford to differentiate through a full render + FFT on
 // TF.js's CPU backend (and TF.js core has no FFT gradients). Instead we use
 // that the mel band energies of the model are LINEAR in its power response
-// |H(w)|^2 = 1 / |A(e^jw)|^2 on a fixed frequency grid:
+// |H(w)|^2 on a fixed frequency grid, H(w) = sum_k g_k n_k / A_k(e^jw) for
+// the parallel resonator bank (see dsp.js):
 //
 //   E_m = sum_g M[m, g] |H(w_g)|^2,
 //   M[m, g] = sum_b mel[m, b] (|W(w_b - w_g)|^2 + |W(w_b + w_g)|^2) * weight_g
@@ -16,7 +17,7 @@
 //   noise:  w_g is a fine grid (4 points per FFT bin), giving the EXPECTED
 //           spectrum of filtered white noise (a smoother objective than one
 //           noise realization; the reported distance still uses the realization).
-// M is precomputed once per fit in float64; each step is then a product of K
+// M is precomputed once per fit in float64; each step is then a sum of K
 // resonator responses and one [n_mels x G] matrix product, with exact tf.grad
 // gradients. Then log, DCT, lifter and distance as in analysis.timbre_features.
 // No DOM code here, so tests/parity.mjs can import it in Node.
@@ -86,10 +87,17 @@ function frequencyGrid(cfg, sourceType, rateHz) {
   return { omegas, weights: omegas.map(() => 1) };
 }
 
-/** u (2K) -> {f, q} tensors: sigmoid, then log-scale placement inside the bounds (as params.to_physical). */
+/**
+ * u (3K-1) -> {f, q, gainDb} tensors, as params.to_physical: f log-scaled in
+ * its bounds, Q log-scaled in [q_min, f / min_bandwidth_hz], gains of
+ * resonators 2..K in +-gain_range_db (resonator 1 fixed at 0 dB).
+ */
 function toPhysicalTf(u, k, cfg) {
-  const place = (v, lo, hi) => tf.exp(tf.add(Math.log(lo), tf.mul(tf.sigmoid(v), Math.log(hi / lo))));
-  return { f: place(tf.slice(u, 0, k), cfg.f_min_hz, cfg.f_max_hz), q: place(tf.slice(u, k, k), cfg.q_min, cfg.q_max) };
+  const f = tf.exp(tf.add(Math.log(cfg.f_min_hz), tf.mul(tf.sigmoid(tf.slice(u, 0, k)), Math.log(cfg.f_max_hz / cfg.f_min_hz))));
+  const logCeiling = tf.log(tf.div(f, cfg.min_bandwidth_hz * cfg.q_min)); // log(q_ceiling / q_min)
+  const q = tf.exp(tf.add(Math.log(cfg.q_min), tf.mul(tf.sigmoid(tf.slice(u, k, k)), logCeiling)));
+  const others = tf.add(-cfg.gain_range_db, tf.mul(tf.sigmoid(tf.slice(u, 2 * k, k - 1)), 2 * cfg.gain_range_db));
+  return { f, q, gainDb: tf.concat([tf.zeros([1]), others]) };
 }
 
 /**
@@ -107,18 +115,26 @@ export function makeTfLoss(cfg, k, { sourceType, rateHz }, targetFeatures) {
   const lifter = tf.tensor1d(lifterWeights(cfg)), target = tf.tensor1d(targetFeatures);
 
   function loss(u) {
-    const { f, q } = toPhysicalTf(u, k, cfg);
-    // Section k: A_k = 1 + a1 e^-jw + a2 e^-2jw, r = exp(-pi (f/Q) / fs), a1 = -2 r cos(2 pi f / fs), a2 = r^2.
+    const { f, q, gainDb } = toPhysicalTf(u, k, cfg);
+    // Section k: A_k = 1 + a1 e^-jw + a2 e^-2jw, r = exp(-pi (f/Q) / fs), a1 = -2 r cos(theta), a2 = r^2,
+    // numerator c_k = g_k n_k with n_k = (1 - r) sqrt(1 - 2 r cos(2 theta) + r^2) (unit gain at the peak).
+    const theta = tf.mul(f, 2 * Math.PI / cfg.fs);
     const r = tf.exp(tf.mul(tf.div(f, q), -Math.PI / cfg.fs));
-    const a1 = tf.mul(tf.mul(r, tf.cos(tf.mul(f, 2 * Math.PI / cfg.fs))), -2), a2 = tf.square(r);
-    let denominatorPower = tf.onesLike(cos1); // |A(e^jw)|^2 = product of |A_k|^2
+    const a1 = tf.mul(tf.mul(r, tf.cos(theta)), -2), a2 = tf.square(r);
+    const norm = tf.mul(tf.sub(1, r), tf.sqrt(tf.add(tf.sub(1, tf.mul(tf.mul(r, 2), tf.cos(tf.mul(theta, 2)))), a2)));
+    const c = tf.mul(tf.pow(10, tf.div(gainDb, 20)), norm);
+    // H(w) = sum_k c_k / A_k = sum_k c_k conj(A_k) / |A_k|^2, as real and imaginary parts.
+    let hRe = tf.zerosLike(cos1), hIm = tf.zerosLike(cos1);
     for (let i = 0; i < k; i++) {
-      const s1 = tf.gather(a1, i), s2 = tf.gather(a2, i);
-      const re = tf.add(1, tf.add(tf.mul(s1, cos1), tf.mul(s2, cos2)));
-      const im = tf.add(tf.mul(s1, sin1), tf.mul(s2, sin2));
-      denominatorPower = tf.mul(denominatorPower, tf.add(tf.square(re), tf.square(im)));
+      const s1 = tf.gather(a1, i), s2 = tf.gather(a2, i), ci = tf.gather(c, i);
+      const aRe = tf.add(1, tf.add(tf.mul(s1, cos1), tf.mul(s2, cos2)));
+      const aIm = tf.neg(tf.add(tf.mul(s1, sin1), tf.mul(s2, sin2)));
+      const scale = tf.div(ci, tf.add(tf.square(aRe), tf.square(aIm)));
+      hRe = tf.add(hRe, tf.mul(scale, aRe));
+      hIm = tf.sub(hIm, tf.mul(scale, aIm));
     }
-    const energies = tf.reshape(tf.matMul(M, tf.reshape(tf.reciprocal(denominatorPower), [-1, 1])), [-1]);
+    const power = tf.add(tf.square(hRe), tf.square(hIm));
+    const energies = tf.reshape(tf.matMul(M, tf.reshape(power, [-1, 1])), [-1]);
     const logMel = tf.log(tf.add(energies, tf.mul(tf.max(energies), cfg.log_floor_rel)));
     const features = tf.mul(tf.reshape(tf.matMul(dct, tf.reshape(logMel, [-1, 1])), [-1]), lifter);
     return tf.sqrt(tf.add(tf.sum(tf.square(tf.sub(features, target))), 1e-12));

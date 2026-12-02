@@ -1,9 +1,10 @@
 """Four ways to fit K resonators to a target segment.
 
-All methods share the same objective: render the model with the target's
-estimated click rate (or noise), run the same analysis on model and target,
-and take the cepstral distance (see analysis.py). The rate and source type
-are estimated once and held fixed.
+All methods share the same objective: render the model (K parallel
+resonators with their own gains, see synth.py) with the target's estimated
+click rate (or noise), run the same analysis on model and target, and take
+the cepstral distance (see analysis.py). The rate and source type are chosen
+once (choose_excitation) and held fixed.
 
     fit_lpc          -- LPC of order 2K, resonators from the polynomial roots.
     fit_lpc_refine   -- start at the LPC result, then L-BFGS (optax) on the
@@ -25,9 +26,9 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-from .analysis import cepstral_distance, estimate_rate, timbre_features
+from .analysis import cepstral_distance, envelope_rate, estimate_rate, timbre_features
 from .lpc import lpc_resonators
-from .params import sort_by_frequency, to_physical, to_unconstrained
+from .params import n_params, sort_by_frequency, to_physical, to_unconstrained
 from .synth import make_source, render_jax, render_reference
 
 
@@ -45,12 +46,14 @@ class Target:
 class FitResult:
     """Outcome of one method on one target.
 
-    runs holds (f_hz, q, distance) for each random start; the top-level
-    fields describe the best run.
+    runs holds (f_hz, q, gain_db, distance) for each random start; the
+    top-level fields describe the best run. gain_db is relative to the
+    loudest resonator (0 dB).
     """
     method: str
     f_hz: np.ndarray
     q: np.ndarray
+    gain_db: np.ndarray
     rate_hz: float
     source_type: str
     distance: float
@@ -59,38 +62,70 @@ class FitResult:
     runs: list = field(default_factory=list)
 
 
-def choose_source(segment, features, rate_hz, voiced, k, cfg):
-    """Decide between a click train and noise.
+def lpc_fit_distance(segment, features, source_type, rate_hz, k, cfg):
+    """Cepstral distance of the LPC resonators rendered with a given excitation."""
+    f_hz, q, gain_db = lpc_resonators(segment, k, cfg)
+    source = make_source(cfg, rate_hz, source_type, seed=cfg["random_seed"])
+    model = render_reference(source, f_hz, q, cfg, gain_db=gain_db)
+    return float(cepstral_distance(timbre_features(model, cfg), features))
 
-    A cepstral peak above voicing_threshold means clicks. Below it the peak
-    alone is unreliable: a low body leaves most of the spectrum at the log
-    floor and hides the harmonics, while noise through narrow resonators
-    can produce sizable peaks. So we render the LPC fit with each source
-    and keep the one with the smaller cepstral distance.
+
+def choose_excitation(segment, features, k, cfg):
+    """Choose the source ("clicks" or "noise") and the click rate.
+
+    Two rate detectors, each with a confidence:
+      cepstrum (estimate_rate)  -- regular harmonics across the spectrum;
+                                   confident when its peak >= voicing_threshold.
+      envelope (envelope_rate)  -- the loudness outline repeats; catches a
+                                   narrow tone pulsed at a rate (crickets),
+                                   where the cepstrum fails; confident when
+                                   its correlation >= envelope_threshold.
+    Decision:
+      cepstrum confident, envelope not or agreeing (within 50 cents)
+                                    -> clicks at the cepstral rate
+      both confident, disagreeing   -> clicks at either rate
+      only the envelope confident   -> clicks at the envelope rate (noise
+                                       envelopes stay far below the threshold)
+      neither, cepstral rate below weak_cepstrum_min_rate_hz
+                                    -> noise (a weak peak at a slow rate is
+                                       usually chance: slow click trains are
+                                       caught by the envelope instead)
+      neither                       -> clicks at the cepstral rate, or noise
+    With two candidates, the LPC resonators are rendered with each and the
+    candidate with the smaller cepstral distance wins.
+
+    Returns (source_type, rate_hz).
     """
-    if voiced:
-        return "clicks"
-    f_hz, q = lpc_resonators(segment, k, cfg)
-    distances = {}
-    for source_type in ("clicks", "noise"):
-        source = make_source(cfg, rate_hz, source_type, seed=cfg["random_seed"])
-        model = render_reference(source, f_hz, q, cfg)
-        distances[source_type] = float(cepstral_distance(timbre_features(model, cfg), features))
-    return "clicks" if distances["clicks"] < distances["noise"] else "noise"
+    cep_rate, _, cep_ok = estimate_rate(segment, cfg)
+    env_rate, env_conf = envelope_rate(segment, cfg)
+    env_ok = env_conf >= cfg["envelope_threshold"]
+    agree = env_ok and abs(1200.0 * np.log2(cep_rate / env_rate)) < 50.0
+    if cep_ok and (agree or not env_ok):
+        return "clicks", cep_rate
+    if env_ok and not cep_ok:
+        return "clicks", env_rate
+    if cep_ok:
+        candidates = [("clicks", cep_rate), ("clicks", env_rate)]
+    elif cep_rate < cfg["weak_cepstrum_min_rate_hz"]:
+        return "noise", cep_rate
+    else:
+        candidates = [("clicks", cep_rate), ("noise", cep_rate)]
+    return min(candidates, key=lambda c: lpc_fit_distance(segment, features, c[0], c[1], k, cfg))
 
 
 def prepare_target(segment, cfg, k, source_type=None):
-    """Estimate the rate, choose the source, and compute target features.
+    """Choose the excitation and compute the target features.
 
-    source_type=None decides with choose_source; pass "clicks" or "noise"
-    to force it. The model source has phase 0 and a fixed noise seed, so the
-    loss is deterministic.
+    source_type=None decides with choose_excitation; pass "clicks" or
+    "noise" to force the source type (the rate is still chosen
+    automatically). The model source has phase 0 and a fixed noise seed, so
+    the loss is deterministic.
     """
     segment = np.asarray(segment, float)
     features = np.asarray(timbre_features(jnp.asarray(segment), cfg))
-    rate_hz, _, voiced = estimate_rate(segment, cfg)
+    chosen_type, rate_hz = choose_excitation(segment, features, k, cfg)
     if source_type is None:
-        source_type = choose_source(segment, features, rate_hz, voiced, k, cfg)
+        source_type = chosen_type
     source = make_source(cfg, rate_hz, source_type, phase_samples=0.0, seed=cfg["random_seed"])
     return Target(segment, features, rate_hz, source_type, source)
 
@@ -112,8 +147,8 @@ def loss_functions(k, cfg):
         return _LOSS_CACHE[key]
 
     def distance_from_u(u, source, target_features):
-        f_hz, q = to_physical(u, k, cfg)
-        audio = render_jax(source, f_hz, q, cfg)
+        f_hz, q, gain_db = to_physical(u, k, cfg)
+        audio = render_jax(source, f_hz, q, cfg, gain_db)
         return cepstral_distance(timbre_features(audio, cfg), target_features)
 
     functions = {
@@ -127,16 +162,15 @@ def loss_functions(k, cfg):
 
 
 def _result(method, u, k, cfg, target, distance, evals, start_time, runs=()):
-    f_hz, q = sort_by_frequency(*to_physical(jnp.asarray(u), k, cfg))
-    return FitResult(method, f_hz, q, target.rate_hz, target.source_type, float(distance),
+    f_hz, q, gain_db = sort_by_frequency(*to_physical(jnp.asarray(u), k, cfg))
+    return FitResult(method, f_hz, q, gain_db, target.rate_hz, target.source_type, float(distance),
                      int(evals), time.perf_counter() - start_time, list(runs))
 
 
 def fit_lpc(target, k, cfg):
     """LPC of order 2K; one extra loss evaluation reports its distance."""
     start = time.perf_counter()
-    f_hz, q = lpc_resonators(target.segment, k, cfg)
-    u = to_unconstrained(f_hz, q, cfg)
+    u = to_unconstrained(*lpc_resonators(target.segment, k, cfg), cfg)
     distance = loss_functions(k, cfg)["single"](jnp.asarray(u), target.source, target.features)
     return _result("LPC", u, k, cfg, target, distance, 1, start)
 
@@ -170,8 +204,7 @@ def fit_lpc_refine(target, k, cfg, iterations=60):
     line-search trial.
     """
     start = time.perf_counter()
-    f_hz, q = lpc_resonators(target.segment, k, cfg)
-    u = jnp.asarray(to_unconstrained(f_hz, q, cfg))
+    u = jnp.asarray(to_unconstrained(*lpc_resonators(target.segment, k, cfg), cfg))
     solver, step = _lbfgs_runner(k, cfg)
     state = solver.init(u)
     best_u, best_value, evals = u, np.inf, 0
@@ -193,7 +226,7 @@ def fit_lpc_refine(target, k, cfg, iterations=60):
 def fit_cmaes(target, k, cfg, n_starts=10, max_evals_per_start=600, seed=0):
     """CMA-ES from n_starts random points in the unconstrained space.
 
-    Starts are uniform in [-2, 2] (fractions 0.12..0.88 of each log range),
+    Starts are uniform in [-2, 2] (fractions 0.12..0.88 of each range),
     initial step size 1.0. Returns the best start; all starts are in runs.
     """
     start = time.perf_counter()
@@ -202,7 +235,7 @@ def fit_cmaes(target, k, cfg, n_starts=10, max_evals_per_start=600, seed=0):
     runs, evals = [], 0
     best_u, best_value = None, np.inf
     for _ in range(n_starts):
-        x0 = rng.uniform(-2.0, 2.0, 2 * k)
+        x0 = rng.uniform(-2.0, 2.0, n_params(k))
         options = {"seed": int(rng.integers(1, 2**31 - 1)), "maxfevals": max_evals_per_start, "verbose": -9}
         strategy = cma.CMAEvolutionStrategy(x0, 1.0, options)
         while not strategy.stop():
@@ -212,8 +245,7 @@ def fit_cmaes(target, k, cfg, n_starts=10, max_evals_per_start=600, seed=0):
             strategy.tell(population, values.tolist())
             evals += len(population)
         u, value = strategy.result.xbest, float(strategy.result.fbest)
-        f_hz, q = sort_by_frequency(*to_physical(jnp.asarray(u), k, cfg))
-        runs.append((f_hz, q, value))
+        runs.append((*sort_by_frequency(*to_physical(jnp.asarray(u), k, cfg)), value))
         if value < best_value:
             best_u, best_value = u, value
     return _result("CMA-ES", best_u, k, cfg, target, best_value, evals, start, runs)
@@ -249,13 +281,12 @@ def fit_adam_random(target, k, cfg, n_starts=10, steps=300, learning_rate=0.05, 
     """Adam from n_starts random points; keeps the best point of each trajectory."""
     start = time.perf_counter()
     rng = np.random.default_rng(seed)
-    starts = jnp.asarray(rng.uniform(-2.0, 2.0, (n_starts, 2 * k)))
+    starts = jnp.asarray(rng.uniform(-2.0, 2.0, (n_starts, n_params(k))))
     best_u, best_values = _adam_runner(k, cfg, steps, learning_rate)(starts, target.source, target.features)
     best_u, best_values = np.asarray(best_u), np.asarray(best_values)
     runs = []
     for i in range(n_starts):
-        f_hz, q = sort_by_frequency(*to_physical(jnp.asarray(best_u[i]), k, cfg))
-        runs.append((f_hz, q, float(best_values[i])))
+        runs.append((*sort_by_frequency(*to_physical(jnp.asarray(best_u[i]), k, cfg)), float(best_values[i])))
     winner = int(np.argmin(best_values))
     return _result("Adam (random)", best_u[winner], k, cfg, target, best_values[winner],
                    n_starts * steps, start, runs)
@@ -274,5 +305,5 @@ def gain_for_match(target, result, cfg):
 
     The cepstral distance ignores level, so gain is set after the fit.
     """
-    audio = render_reference(target.source, result.f_hz, result.q, cfg)
+    audio = render_reference(target.source, result.f_hz, result.q, cfg, gain_db=result.gain_db)
     return float(np.sqrt(np.mean(target.segment**2)) / max(np.sqrt(np.mean(audio**2)), 1e-12))

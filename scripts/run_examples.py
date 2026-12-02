@@ -27,11 +27,12 @@ from timbre.synth import make_source, render_reference
 
 OUT_DIR = DOCS_DATA / "examples"
 SYNTHETIC = [
-    {"id": "synth_k1", "title": "Synthetic: one resonator", "k": 1, "f_hz": [1200.0], "q": [8.0], "rate_hz": 150.0},
+    {"id": "synth_k1", "title": "Synthetic: one resonator", "k": 1, "f_hz": [1200.0], "q": [8.0], "gain_db": [0.0],
+     "rate_hz": 150.0},
     {"id": "synth_k2", "title": "Synthetic: two resonators", "k": 2, "f_hz": [800.0, 2600.0], "q": [10.0, 13.0],
-     "rate_hz": 250.0},
+     "gain_db": [0.0, -6.0], "rate_hz": 250.0},
     {"id": "synth_k3", "title": "Synthetic: three resonators", "k": 3, "f_hz": [600.0, 2100.0, 4800.0],
-     "q": [6.0, 12.0, 20.0], "rate_hz": 120.0},
+     "q": [6.0, 12.0, 20.0], "gain_db": [0.0, -4.0, -10.0], "rate_hz": 120.0},
 ]
 REAL_K = 3
 METHOD_SLUGS = {"LPC": "lpc", "LPC + refine": "refine", "CMA-ES": "cmaes", "Adam (random)": "adam"}
@@ -39,7 +40,7 @@ METHOD_SLUGS = {"LPC": "lpc", "LPC + refine": "refine", "CMA-ES": "cmaes", "Adam
 
 def matched_envelope(target, result, target_c0, cfg):
     """Envelope of the model output, shifted to the target's level (c0)."""
-    model = render_reference(target.source, result.f_hz, result.q, cfg)
+    model = render_reference(target.source, result.f_hz, result.q, cfg, gain_db=result.gain_db)
     cepstrum = np.array(mel_cepstrum(model, cfg))  # writable copy
     cepstrum[0] = target_c0
     return log_envelope_db(cepstrum, cfg)[1]
@@ -50,7 +51,7 @@ def render_long(target, result, cfg):
     n_play = int(cfg["fs"] * cfg["play_seconds"])
     source = make_source(cfg, target.rate_hz, target.source_type, seed=cfg["random_seed"],
                          n_samples=cfg["warmup_len"] + n_play)
-    return render_reference(source, result.f_hz, result.q, cfg, keep=n_play)
+    return render_reference(source, result.f_hz, result.q, cfg, gain_db=result.gain_db, keep=n_play)
 
 
 def export_example(meta, target_play, k, cfg, truth=None, credit=None, segment_start_s=0.0):
@@ -78,7 +79,8 @@ def export_example(meta, target_play, k, cfg, truth=None, credit=None, segment_s
         slug = METHOD_SLUGS[result.method]
         write_wav(OUT_DIR / f"{meta['id']}_{slug}.wav", audio[result.method] * scale, cfg["fs"], peak=None)
         entry = {
-            "name": result.method, "f_hz": result.f_hz, "q": result.q, "distance": result.distance,
+            "name": result.method, "f_hz": result.f_hz, "q": result.q, "gain_db": result.gain_db,
+            "distance": result.distance,
             "time_s": result.time_s, "evals": result.evals, "wav": f"examples/{meta['id']}_{slug}.wav",
             "envelope_db": matched_envelope(target, result, target_cepstrum[0], cfg),
         }
@@ -86,6 +88,7 @@ def export_example(meta, target_play, k, cfg, truth=None, credit=None, segment_s
             entry["cents"] = cents_error(result.f_hz, truth["f_hz"])
         methods.append(entry)
         print(f"  {result.method:14s} f={np.round(result.f_hz)} Q={np.round(result.q, 1)} "
+              f"g={np.round(result.gain_db, 1)} "
               f"d={result.distance:.3f} t={result.time_s:.2f}s")
 
     write_json(OUT_DIR / f"{meta['id']}.json", {
@@ -107,8 +110,8 @@ def main():
     for meta in SYNTHETIC:
         print(meta["title"])
         source = make_source(cfg, meta["rate_hz"], phase_samples=5.0, n_samples=cfg["warmup_len"] + n_play)
-        target_play = render_reference(source, meta["f_hz"], meta["q"], cfg, keep=n_play)
-        truth = {"f_hz": meta["f_hz"], "q": meta["q"], "rate_hz": meta["rate_hz"]}
+        target_play = render_reference(source, meta["f_hz"], meta["q"], cfg, gain_db=meta["gain_db"], keep=n_play)
+        truth = {"f_hz": meta["f_hz"], "q": meta["q"], "gain_db": meta["gain_db"], "rate_hz": meta["rate_hz"]}
         index.append(export_example(meta, target_play, meta["k"], cfg, truth=truth))
 
     clips_file = RAW_DATA / "esc50" / "clips.json"

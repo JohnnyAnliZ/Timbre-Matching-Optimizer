@@ -1,6 +1,6 @@
 # Matching Creature Timbre with a Source–Resonator Synthesizer
 
-An 18-660 (Optimization) course project. A tiny synthesizer, made of a click train or noise passed through up to four two-pole resonators, imitates insect and animal calls. We measure timbre with a cepstral distance (the shape of the log mel spectrum, ignoring loudness and pitch). We then compare four ways to fit the resonators: LPC, LPC followed by gradient refinement, CMA-ES and Adam from random starts.
+An 18-660 (Optimization) course project. A tiny synthesizer, made of a click train or noise passed through up to four two-pole resonators in parallel (each with its own gain), imitates insect and animal calls. We measure timbre with a cepstral distance (the shape of the log mel spectrum, ignoring loudness and pitch). We then compare four ways to fit the resonators: LPC, LPC followed by gradient refinement, CMA-ES and Adam from random starts.
 
 - `timbre/` is the Python research code (JAX + NumPy). It runs the experiments and exports the results.
 - `docs/` is a static page for GitHub Pages. It shows the results and lets visitors fit the synth to their own audio in the browser, with gradients from a vendored copy of TensorFlow.js.
@@ -67,17 +67,20 @@ node tests/parity.mjs                # checks docs/js/*.js against tests/parity.
 The pytest suites check that:
 
 - the JAX renderer matches `scipy.signal.lfilter`;
-- LPC recovers 800/2600 Hz within 1% at a 200 Hz click rate;
-- the rate estimate is within 2%;
+- the parallel bank is the sum of its sections, and each section peaks at its own gain;
+- LPC recovers 800/2600 Hz within 1% at a 200 Hz click rate (on an all-pole signal, where LPC is exact);
+- the cepstral rate estimate is within 2%, and the envelope detector finds the 65 Hz pulse rate of a pulsed 3.1 kHz tone;
 - the cepstral distance is about 0 for identical input and ignores gain;
-- source detection works;
-- refinement improves on LPC;
+- source detection works, including the pulsed tone;
+- refinement improves on LPC, and Adam from random starts recovers a three-resonator parallel body;
+- the parameter mapping round-trips and never breaks the bandwidth floor;
 - the steadiness score ranks a steady click train above a gliding one.
 
 The parity test compares, between Python and JavaScript:
 
-- the filter coefficients, the rendered audio and the mel cepstrum;
-- the envelope, the rate estimate and the LPC coefficients and resonators;
+- the filter coefficients, the section gains, the rendered audio and the mel cepstrum;
+- the spectral envelope, the cepstral rate estimate, the amplitude envelope and the envelope rate;
+- the LPC coefficients, resonators and gains;
 - the cepstral distance and the parameter mapping;
 - the real cepstrum;
 - the TensorFlow.js fitting loss and its gradient against JAX's `value_and_grad` (agreement about 1e-6).
@@ -94,10 +97,20 @@ Push to GitHub, then open Settings → Pages and set Source to "Deploy from a br
 
 ## Method summary
 
-- **Synth:** resonator k has poles at radius `r = exp(-pi f_k / (Q_k fs))` and angle `2 pi f_k / fs`. The cascade is the product of the sections. Python renders in the frequency domain for JAX (tested against `lfilter`); JavaScript filters in the time domain.
+- **Synth:** resonator k has poles at radius `r = exp(-pi f_k / (Q_k fs))` and angle `2 pi f_k / fs`. The resonators run in parallel: `H(z) = sum_k g_k n_k / A_k(z)`, where `n_k = (1 - r)·sqrt(1 - 2r cos 2θ + r²)` makes section k peak at exactly `g_k` (its gain in dB is a fit parameter). Python renders in the frequency domain for JAX (tested against `lfilter`); JavaScript filters in the time domain.
 - **Timbre measure:** Hann window → |FFT|² → 40 area-normalized mel bands → log with a relative floor → orthonormal DCT → lifter. We keep c1..c20 and take the Euclidean distance.
-- **Rate:** the real-cepstrum peak (with a check for multiples of the period). The source is clicks when the peak clears `voicing_threshold`. Otherwise it is whichever of clicks or noise gives the LPC fit the smaller distance.
-- **Fitting:** unconstrained variables pass through a sigmoid onto log-scaled bounds.
+- **Rate and source** (`fit.choose_excitation`): two detectors.
+  - The real-cepstrum peak, with a check for multiples of the period. It's confident above `voicing_threshold`.
+  - The amplitude-envelope autocorrelation, searched after its first dip, taking the first peak near the tallest. It's confident above `envelope_threshold` and catches pulsed tones such as crickets, where the cepstral peak is weak.
+  - Rules:
+    - Agreeing or single confident detectors decide directly.
+    - Disagreeing ones are settled by rendering the LPC fit with each rate.
+    - With neither confident, a weak cepstral rate below `weak_cepstrum_min_rate_hz` means noise. Otherwise clicks and noise are compared the same way.
+  - On 300 random parallel bodies with click rates of 20–1600 Hz, this got every rate within 2%. It misclassified 3 of 300 noise cases.
+- **Fitting:** 3K−1 unconstrained variables pass through a sigmoid onto bounds:
+  - frequency on a log scale;
+  - Q on a log scale in `[q_min, f / min_bandwidth_hz]`;
+  - the gains of resonators 2..K within ±`gain_range_db` of resonator 1 (overall level doesn't affect the distance).
   - LPC + refine uses optax L-BFGS (zoom line search, 60 iterations) with exact JAX gradients.
   - CMA-ES uses pycma with a vmapped, jitted population evaluation (10 starts × 600 evaluations).
   - Adam uses 10 starts × 300 steps, vmapped over starts.
@@ -110,12 +123,19 @@ Push to GitHub, then open Settings → Pages and set Source to "Deploy from a br
 
 - **Config location:** `config.json` lives in `docs/`, not at the repository root, because GitHub Pages serves only `docs/` and the page must read the same file. Python loads it from there, so there is still exactly one copy.
 - **Band-limited clicks:** the click train is a sum of cosine harmonics up to Nyquist, not unit impulses rounded to whole samples. Rounding makes the train periodic only every few periods, and the cepstrum then reported the wrong rate (for example 50 Hz for a 150 Hz train). The band-limited train is exactly periodic for any rate and has the same flat harmonic spectrum.
+- **Bandwidth floor instead of a Q ceiling:** `q_max` was replaced by `min_bandwidth_hz` = 15 Hz, so Q may reach f / 15: Q 10 at 150 Hz, Q 200 at 3 kHz.
+  - Cricket pulses are a sharp 2–3 kHz tone that rings for about 10 ms, which needs Q of 100 or more.
+  - A plain higher `q_max` would let low resonators ring past the 0.25 s render warm-up. With the floor, every resonator decays with a time constant of at most 21 ms.
+  - Benchmark targets draw Q in 3–30 and cap it at f / 15.
+- **Rate range 20–2000 Hz** (was 50–2000), so slow pulse trains such as a cricket chirping at 24 Hz are reachable.
 - **Two log floors:**
   - The timbre analysis uses `log_floor_rel = 1e-4` (−40 dB). With a deeper floor, the near-empty valleys between harmonics dominated the distance: a 0.1% rate error cost as much as a 25-cent resonator error.
   - Rate estimation and the plotted spectrum use `rate_log_floor_rel = 1e-8`, so harmonics in quiet regions still count.
-- **Source decision:** a cepstral-peak threshold alone could not separate clicks from noise. Low bodies hide the harmonics, and noise through narrow resonators makes tall peaks. So below `voicing_threshold`, the source with the smaller LPC-fit distance wins. On 300 random bodies this misclassified 0 click trains and 6 noise cases.
+- **Source decision:** a cepstral-peak threshold alone could not separate clicks from noise. Low bodies hide the harmonics, and noise through narrow resonators makes tall peaks. Crickets showed a third failure: a narrow tone pulsed at a rate gives a weak cepstral peak at the wrong rate (half the tone frequency). Hence the second, envelope-based detector and the decision rules above.
 - **Fast-click stress test:** the source is declared as clicks, so the test isolates the resonator fit. The rate is still estimated. Above about 800 Hz the voicing test alone would often call fast clicks noise, because the harmonics are too sparse in 0.25 s.
-- **Gain:** there is one overall gain (the cepstral distance ignores it). It is set after fitting by matching RMS level, and the page has one gain slider rather than one per resonator.
+- **Parallel resonators instead of a cascade** (requested after the first version): each resonator now has its own peak gain, which is fitted. The overall level is still set after fitting by matching RMS level. The page has f, Q and gain sliders per resonator plus one Level slider.
+  - **Effect on LPC:** LPC fits an all-pole model. That is exact for a cascade but not for a parallel bank, whose sum has zeros (dips between peaks). LPC alone and LPC + refine became much less reliable for K ≥ 2 (see the benchmark), while random-start methods are less affected.
+  - **The spec's LPC test** (800/2600 Hz within 1%) now runs on an all-pole signal.
 - **Long selections:** the page analyzes 0.25 s windows. For a longer selection (up to 1 s), it fits the steadiest 0.25 s inside it, using the same rule as the Python segment picker.
 - **TensorFlow.js in the page:** the spec ruled out libraries, but gradients in the browser were requested later. TensorFlow.js is vendored in `docs/vendor/tf.js` (426 KB, about 120 KB gzipped) rather than loaded from a CDN, so the page stays self-contained.
 - **Browser loss formulation:** TF.js core registers no gradients for its FFT and complex ops, and differentiating a full render on its CPU backend took about 0.25 s per step. The browser loss therefore uses the fact that the mel band energies are linear in the model's power response |H(ω)|². A matrix (the mel weights convolved with the Hann window's spectrum) is precomputed once per fit, and each step is one small matrix product.

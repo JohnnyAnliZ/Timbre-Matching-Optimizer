@@ -46,9 +46,10 @@ def main():
         for name, method in fit.METHODS.items():
             result = method(target, k, cfg)
             print(f"  {name:14s} f = {np.round(result.f_hz).astype(int)} Hz  Q = {np.round(result.q, 1)}  "
+                  f"gain = {np.round(result.gain_db, 1)} dB  "
                   f"distance {result.distance:7.3f}  ({result.time_s:.2f} s)")
-            write_wav(out_dir / f"{stem}_{SLUGS[name]}.wav", render_reference(source, result.f_hz, result.q, cfg, keep=n_play),
-                      cfg["fs"])
+            match = render_reference(source, result.f_hz, result.q, cfg, gain_db=result.gain_db, keep=n_play)
+            write_wav(out_dir / f"{stem}_{SLUGS[name]}.wav", match, cfg["fs"])
     print(f"\nWAVs written to {out_dir}")
 
 

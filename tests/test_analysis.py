@@ -41,6 +41,14 @@ def test_rate_estimate_within_two_percent(cfg):
         assert abs(estimate - rate) / rate < 0.02
 
 
+def test_envelope_rate_of_pulsed_tone(cfg):
+    """A 3.1 kHz tone pulsed at 65 Hz (cricket-like): the envelope finds 65 Hz."""
+    t = np.arange(cfg["segment_len"]) / cfg["fs"]
+    x = np.maximum(0.0, np.sin(2 * np.pi * 65.0 * t)) ** 4 * np.sin(2 * np.pi * 3100.0 * t)
+    rate, confidence = analysis.envelope_rate(x, cfg)
+    assert abs(rate / 65.0 - 1) < 0.02 and confidence > cfg["envelope_threshold"]
+
+
 def test_noise_is_unvoiced(cfg):
     source = synth.make_source(cfg, 0.0, source_type="noise", seed=1)
     x = synth.render_reference(source, [800.0, 2600.0], [10.0, 13.0], cfg)

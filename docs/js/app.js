@@ -9,7 +9,8 @@ const COLORS = ["--c1", "--c2", "--c3", "--c4"];
 let cfg, audioCtx, upload = null;
 const selection = { start: 0, len: 0.25 };
 // The match currently shown in the plot, table and sliders.
-const match = { segment: null, k: 0, rate: 200, source: "clicks", f: [], q: [], gainDb: 0, note: "", playTarget: null };
+// f, q, g: per-resonator frequency (Hz), Q and peak gain (dB); levelDb: overall playback level.
+const match = { segment: null, k: 0, rate: 200, source: "clicks", f: [], q: [], g: [], levelDb: 0, note: "", playTarget: null };
 const redraw = {}; // plot redraw functions, re-run on resize
 const sourceCache = new Map();
 
@@ -137,7 +138,7 @@ async function onFit() {
     const result = await fitSegment(segment, k, cfg, (n, best) =>
       status(`Fitting with Adam (TensorFlow.js gradients)... step ${n} / ${cfg.browser_adam_steps}, best distance ${fmt(best)}`));
     loadMatch({
-      segment, k, rate: result.rateHz, source: result.sourceType, f: result.refined.f, q: result.refined.q,
+      segment, k, rate: result.rateHz, source: result.sourceType, f: result.refined.f, q: result.refined.q, g: result.refined.g,
       playTarget: samples, methodFeatures: null,
       note: `LPC start: distance ${fmt(result.lpc.distance)} (f = ${result.lpc.f.map((v) => v.toFixed(0)).join(", ")} Hz). After Adam: ${fmt(result.refined.distance)}.`,
     });
@@ -158,8 +159,8 @@ function cachedSource(n) {
 
 /** Show a new target + parameters: compute the target curves once, rebuild sliders, redraw. */
 function loadMatch(m) {
-  Object.assign(match, { gainDb: 0 }, m);
-  match.f = [...m.f]; match.q = [...m.q]; match.k = m.f.length;
+  Object.assign(match, { levelDb: 0 }, m);
+  match.f = [...m.f]; match.q = [...m.q]; match.g = m.g ? [...m.g] : m.f.map(() => 0); match.k = m.f.length;
   match.targetCeps = dsp.melCepstrum(match.segment, cfg);
   match.targetFeatures = dsp.timbreFeatures(match.segment, cfg);
   match.envelope = dsp.logEnvelopeDb(match.targetCeps, cfg);
@@ -172,7 +173,7 @@ function loadMatch(m) {
 
 /** Re-render the model, recompute its envelope and distance, and redraw plot and table. */
 function updateMatch() {
-  const model = dsp.render(cfg, cachedSource(cfg.warmup_len + cfg.segment_len), match.f, match.q);
+  const model = dsp.render(cfg, cachedSource(cfg.warmup_len + cfg.segment_len), match.f, match.q, match.g);
   const ceps = dsp.melCepstrum(model, cfg);
   const distance = dsp.cepstralDistance(dsp.timbreFeatures(model, cfg), match.targetFeatures);
   ceps[0] = match.targetCeps[0]; // gain is free, so draw the model at the target's level
@@ -186,9 +187,9 @@ function updateMatch() {
   redraw.env();
   drawCepstra(model);
   const source = match.source === "clicks" ? `clicks at ${match.rate.toFixed(1)} Hz` : "noise";
-  $("paramTable").innerHTML = `<caption>${match.note}</caption>` + tableHtml(["Resonator", "f (Hz)", "Q"], [
-    ...match.f.map((f, i) => [i + 1, f.toFixed(1), match.q[i].toFixed(2)]),
-    ["Source", source, ""], ["Gain", `${match.gainDb.toFixed(1)} dB`, ""], ["Cepstral distance", `<b>${fmt(distance)}</b>`, ""],
+  $("paramTable").innerHTML = `<caption>${match.note}</caption>` + tableHtml(["Resonator", "f (Hz)", "Q", "Gain (dB)"], [
+    ...match.f.map((f, i) => [i + 1, f.toFixed(1), match.q[i].toFixed(2), match.g[i].toFixed(1)]),
+    ["Source", source, "", ""], ["Level", `${match.levelDb.toFixed(1)} dB`, "", ""], ["Cepstral distance", `<b>${fmt(distance)}</b>`, "", ""],
   ]);
 }
 
@@ -228,7 +229,7 @@ function drawCepstra(model) {
   redraw.rateCeps();
 }
 
-/** A labelled slider on a log scale (or linear when log=false). */
+/** A labelled slider on a log scale (or linear when log=false). Returns {set(v)} to move it from code. */
 function slider(label, value, lo, hi, onInput, { log = true, unit = "" } = {}) {
   const toPos = (v) => (log ? Math.log(v / lo) / Math.log(hi / lo) : (v - lo) / (hi - lo)) * 1000;
   const fromPos = (p) => (log ? lo * (hi / lo) ** (p / 1000) : lo + (hi - lo) * p / 1000);
@@ -240,6 +241,7 @@ function slider(label, value, lo, hi, onInput, { log = true, unit = "" } = {}) {
   row.append(`${label} `, input, shown);
   show(value);
   $("sliders").append(row);
+  return { set: (v) => { input.value = toPos(v); show(v); } };
 }
 
 function buildSliders() {
@@ -251,19 +253,30 @@ function buildSliders() {
   select.addEventListener("change", () => { match.source = select.value; updateMatch(); });
   $("sliders").append(source);
   slider("Click rate", match.rate, cfg.rate_min_hz, cfg.rate_max_hz, (v) => (match.rate = v), { unit: "Hz" });
+  // Q is capped at f / min_bandwidth_hz (the bandwidth floor): moving f down
+  // pulls Q down with it, and the Q slider stops at the cap.
+  const ceiling = (i) => match.f[i] / cfg.min_bandwidth_hz;
   match.f.forEach((f, i) => {
-    slider(`f${i + 1}`, f, cfg.f_min_hz, cfg.f_max_hz, (v) => (match.f[i] = v), { unit: "Hz" });
-    slider(`Q${i + 1}`, match.q[i], cfg.q_min, cfg.q_max, (v) => (match.q[i] = v));
+    let qSlider = null;
+    slider(`f${i + 1}`, f, cfg.f_min_hz, cfg.f_max_hz, (v) => {
+      match.f[i] = v;
+      if (match.q[i] > ceiling(i)) { match.q[i] = ceiling(i); qSlider.set(match.q[i]); }
+    }, { unit: "Hz" });
+    qSlider = slider(`Q${i + 1}`, match.q[i], cfg.q_min, cfg.f_max_hz / cfg.min_bandwidth_hz, (v) => {
+      match.q[i] = Math.min(v, ceiling(i));
+      if (v > match.q[i]) qSlider.set(match.q[i]);
+    });
+    slider(`Gain${i + 1}`, match.g[i], -2 * cfg.gain_range_db, cfg.gain_range_db / 3, (v) => (match.g[i] = v), { log: false, unit: "dB" });
   });
-  slider("Gain", 0, -24, 24, (v) => (match.gainDb = v), { log: false, unit: "dB" });
+  slider("Level", 0, -24, 24, (v) => (match.levelDb = v), { log: false, unit: "dB" });
 }
 
-/** Render play_seconds of the current match at the target's level plus the gain slider. */
+/** Render play_seconds of the current match at the target's level plus the Level slider. */
 function playMatch() {
   if (!match.segment) return status("Fit a selection or choose an example first.", true);
   const n = Math.round(cfg.fs * cfg.play_seconds);
-  const audio = Float32Array.from(dsp.render(cfg, cachedSource(cfg.warmup_len + n), match.f, match.q, n));
-  let scale = rms(match.segment) / Math.max(rms(audio), 1e-12) * 10 ** (match.gainDb / 20);
+  const audio = Float32Array.from(dsp.render(cfg, cachedSource(cfg.warmup_len + n), match.f, match.q, match.g, n));
+  let scale = rms(match.segment) / Math.max(rms(audio), 1e-12) * 10 ** (match.levelDb / 20);
   const peak = Math.max(...audio.map(Math.abs)) * scale;
   if (peak > 0.99) scale *= 0.99 / peak; // avoid clipping
   play(audio.map((v) => v * scale));
@@ -277,10 +290,10 @@ async function loadExample(entry) {
     const wav = await decode(await (await fetch(`data/${ex.target_wav}`)).arrayBuffer());
     // Every method's timbre coefficients, rendered here with the example's source, for the cepstrum plot.
     const source = dsp.makeSource(cfg, ex.rate_hz, ex.source_type);
-    const methodFeatures = Object.fromEntries(ex.methods.map((m) => [m.name, dsp.timbreFeatures(dsp.render(cfg, source, m.f_hz, m.q), cfg)]));
+    const methodFeatures = Object.fromEntries(ex.methods.map((m) => [m.name, dsp.timbreFeatures(dsp.render(cfg, source, m.f_hz, m.q, m.gain_db), cfg)]));
     const useMethod = (m) => loadMatch({
       segment: Float64Array.from(wav.subarray(0, cfg.segment_len)), rate: ex.rate_hz, source: ex.source_type, methodFeatures,
-      f: m.f_hz, q: m.q, playTarget: wav, note: `${ex.title}: ${m.name} result (Python distance ${fmt(m.distance)}).`,
+      f: m.f_hz, q: m.q, g: m.gain_db, playTarget: wav, note: `${ex.title}: ${m.name} result (Python distance ${fmt(m.distance)}).`,
     });
     useMethod(ex.methods.find((m) => m.name === "LPC + refine") || ex.methods[0]);
     const truth = ex.truth ? `Truth: f = ${ex.truth.f_hz.join(", ")} Hz, Q = ${ex.truth.q.join(", ")}, rate ${ex.truth.rate_hz} Hz. ` : "";

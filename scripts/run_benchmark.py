@@ -23,22 +23,28 @@ N_STARTS = 10
 SUCCESS_CENTS = 25.0
 
 
-def random_body(k, rng):
-    """K resonators: f log-uniform in 200-6000 Hz, at least 300 cents apart; Q log-uniform in 3-30."""
+def random_body(k, rng, cfg):
+    """K parallel resonators.
+
+    f log-uniform in 200-6000 Hz, at least 300 cents apart; Q log-uniform in
+    3-30, then capped at f / min_bandwidth_hz so the body is inside the
+    model's bounds; peak gains uniform in -15..0 dB.
+    """
     while True:
         f_hz = np.sort(np.exp(rng.uniform(np.log(200.0), np.log(6000.0), k)))
         if k == 1 or np.min(np.diff(1200.0 * np.log2(f_hz))) >= 300.0:
             break
-    q = np.exp(rng.uniform(np.log(3.0), np.log(30.0), k))
-    return f_hz, q
+    q = np.minimum(np.exp(rng.uniform(np.log(3.0), np.log(30.0), k)), f_hz / cfg["min_bandwidth_hz"])
+    gain_db = rng.uniform(-15.0, 0.0, k)
+    return f_hz, q, gain_db
 
 
 def random_target(k, rng, cfg):
     """Render one random synthetic target; returns (Target, true_f, true_q)."""
-    f_hz, q = random_body(k, rng)
+    f_hz, q, gain_db = random_body(k, rng, cfg)
     rate_hz = rng.uniform(100.0, 400.0)
     phase = rng.uniform(0.0, cfg["fs"] / rate_hz)
-    segment = render_reference(make_source(cfg, rate_hz, phase_samples=phase), f_hz, q, cfg)
+    segment = render_reference(make_source(cfg, rate_hz, phase_samples=phase), f_hz, q, cfg, gain_db=gain_db)
     return fit.prepare_target(segment, cfg, k), f_hz, q
 
 
@@ -79,8 +85,8 @@ def main():
             for name in fit.METHODS:
                 result = run_method(name, target, k, cfg, seed=i)
                 cents = cents_error(result.f_hz, true_f)
-                runs = result.runs or [(result.f_hz, result.q, result.distance)]
-                run_success = np.mean([np.all(cents_error(f, true_f) < SUCCESS_CENTS) for f, _, _ in runs])
+                runs = result.runs or [(result.f_hz, result.q, result.gain_db, result.distance)]
+                run_success = np.mean([np.all(cents_error(run[0], true_f) < SUCCESS_CENTS) for run in runs])
                 records[name].append({
                     "success": bool(np.all(cents < SUCCESS_CENTS)),
                     "run_success": float(run_success),

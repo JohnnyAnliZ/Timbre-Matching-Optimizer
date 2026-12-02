@@ -71,18 +71,34 @@ def default_frequencies(k, cfg):
 
 
 def lpc_resonators(segment, k, cfg):
-    """Estimate K resonators by LPC of order 2K.
+    """Estimate K resonators (f, Q, gain) by LPC of order 2K.
 
     If LPC returns fewer than K complex pairs (some roots are real), the
     missing resonators are filled with default frequencies and Q = 2.
-    All values are clipped to the configured bounds.
+    f is clipped to its bounds, Q to [q_min, f / min_bandwidth_hz].
+
+    LPC fits an all-pole model, which is exact for a cascade but only an
+    approximation for the parallel bank (its sum has zeros: dips between
+    peaks), so this is a starting point for refinement more than an answer.
+
+    Gains for the parallel synth: the LPC model's magnitude at each
+    resonator's frequency, in dB relative to resonator 1, clipped to
+    +-gain_range_db. (A parallel section has gain g_k at its own peak; this
+    makes each peak about as tall as in the LPC spectrum.)
+    Returns (f_hz, q, gain_db) sorted by frequency.
     """
-    f_hz, q = roots_to_resonators(lpc_coefficients(segment, 2 * k), cfg["fs"])
+    a = lpc_coefficients(segment, 2 * k)
+    f_hz, q = roots_to_resonators(a, cfg["fs"])
     if len(f_hz) < k:
         missing = k - len(f_hz)
         f_hz = np.concatenate([f_hz, default_frequencies(missing, cfg)])
         q = np.concatenate([q, np.full(missing, 2.0)])
     f_hz = np.clip(f_hz[:k], cfg["f_min_hz"], cfg["f_max_hz"])
-    q = np.clip(q[:k], cfg["q_min"], cfg["q_max"])
+    q = np.clip(q[:k], cfg["q_min"], f_hz / cfg["min_bandwidth_hz"])
     order = np.argsort(f_hz)
-    return f_hz[order], q[order]
+    f_hz, q = f_hz[order], q[order]
+    omega = 2.0 * np.pi * f_hz / cfg["fs"]
+    response = np.abs(1.0 / np.polyval(a, np.exp(1j * omega)))  # A(z) in powers of z^-1 = polyval at z
+    gain_db = 20.0 * np.log10(np.maximum(response, 1e-12))
+    gain_db = np.clip(gain_db - gain_db[0], -cfg["gain_range_db"], cfg["gain_range_db"])
+    return f_hz, q, gain_db

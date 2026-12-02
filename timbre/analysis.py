@@ -174,7 +174,7 @@ def estimate_rate(segment, cfg):
     neighbours. The log uses the low floor rate_log_floor_rel (not the
     timbre floor) so harmonic ripple in quiet regions still counts. The
     "voiced" flag means the peak clears voicing_threshold; below it,
-    fit.choose_source makes the click/noise decision.
+    fit.choose_excitation makes the decision (with envelope_rate).
 
     The cepstrum also has peaks at multiples of the period, and one of
     them can be the tallest (for example with a low, narrow body). To
@@ -203,3 +203,69 @@ def estimate_rate(segment, cfg):
     offset = min(0.5, max(-0.5, offset))  # the vertex must lie between the neighbours
     rate_hz = cfg["fs"] / (peak + offset)
     return float(rate_hz), float(mid), bool(mid >= cfg["voicing_threshold"])
+
+
+def amplitude_envelope(segment, cfg):
+    """Magnitude of the analytic signal (Hilbert envelope), mean removed.
+
+    The analytic signal keeps only positive frequencies: FFT (zero-padded to
+    n_fft), double bins 1..n/2-1, zero the negative half, inverse FFT. Its
+    magnitude is the smooth loudness outline; a tone switched on and off
+    becomes one bump per pulse, independent of the tone's frequency.
+    """
+    segment = np.asarray(segment, float)
+    n = cfg["n_fft"]
+    spectrum = np.fft.fft(segment, n)
+    weights = np.zeros(n)
+    weights[0] = 1.0
+    weights[1:n // 2] = 2.0
+    weights[n // 2] = 1.0
+    envelope = np.abs(np.fft.ifft(spectrum * weights))[:len(segment)]
+    return envelope - envelope.mean()
+
+
+def envelope_rate(segment, cfg):
+    """Click/pulse rate from the periodicity of the amplitude envelope.
+
+    Complements estimate_rate: a narrow tone pulsed at a rate R (a cricket,
+    or a click train through a very sharp resonator) has sidebands only
+    near the tone, so its cepstral peak is weak, but its envelope repeats
+    every 1/R seconds. We compute the normalized autocorrelation of the
+    envelope,
+        rho(lag) = sum e[n] e[n+lag] / sqrt(sum e[n]^2 * sum e[n+lag]^2)
+    (sums over the overlap), for lags up to fs/rate_min.
+
+    A smooth envelope always correlates highly with itself at short lags, so
+    the search starts after rho's first local minimum (and at fs/rate_max at
+    the earliest) and considers only local maxima. A periodic envelope
+    correlates almost perfectly at EVERY multiple of its period, so we take
+    the first (shortest-lag) local maximum that reaches subharmonic_ratio
+    times the tallest one, then refine it with a parabola.
+
+    Returns:
+        (rate_hz, confidence) where confidence = rho at the peak (<= 1), or
+        (nan, 0.0) when no peak exists in range.
+    """
+    envelope = amplitude_envelope(segment, cfg)
+    n = len(envelope)
+    lag_lo = int(np.ceil(cfg["fs"] / cfg["rate_max_hz"]))
+    lag_hi = min(int(np.floor(cfg["fs"] / cfg["rate_min_hz"])), n // 2)
+    rho = np.zeros(lag_hi + 2)
+    rho[0] = 1.0
+    for lag in range(1, lag_hi + 2):
+        a, b = envelope[:n - lag], envelope[lag:]
+        rho[lag] = np.dot(a, b) / max(np.sqrt(np.dot(a, a) * np.dot(b, b)), 1e-30)
+    first_dip = 1
+    while first_dip < lag_hi and not (rho[first_dip] <= rho[first_dip - 1] and rho[first_dip] < rho[first_dip + 1]):
+        first_dip += 1
+    peaks = [lag for lag in range(max(lag_lo, first_dip + 1), lag_hi + 1)
+             if rho[lag] > rho[lag - 1] and rho[lag] >= rho[lag + 1]]
+    tallest = max((rho[lag] for lag in peaks), default=0.0)
+    if tallest <= 0.0:  # no positive correlation peak: no rhythm in range
+        return float("nan"), 0.0
+    peak = next(lag for lag in peaks if rho[lag] >= cfg["subharmonic_ratio"] * tallest)
+    left, mid, right = rho[peak - 1], rho[peak], rho[peak + 1]
+    curvature = left - 2.0 * mid + right
+    offset = 0.5 * (left - right) / curvature if curvature < 0 else 0.0
+    offset = min(0.5, max(-0.5, offset))
+    return float(cfg["fs"] / (peak + offset)), float(mid)

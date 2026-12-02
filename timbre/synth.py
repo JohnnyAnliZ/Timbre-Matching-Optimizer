@@ -1,13 +1,24 @@
-"""Source-filter synthesizer: a click train or noise through K resonators.
+"""Source-filter synthesizer: a click train or noise through K PARALLEL resonators.
 
-Each resonator is a two-pole (all-pole) section. Its poles sit at radius
+Each resonator is a two-pole section. Its poles sit at radius
 r = exp(-pi * bandwidth / fs) and angle theta = 2*pi*f/fs, where the
 bandwidth is f / Q. The denominator of one section is
 
-    A_k(z) = 1 - 2 r cos(theta) z^-1 + r^2 z^-2
+    A_k(z) = 1 - 2 r cos(theta) z^-1 + r^2 z^-2.
 
-and the cascade is the product of all sections, i.e. the convolution of
-their coefficient vectors. The filter is H(z) = gain / A(z).
+The resonators run side by side on the same source and their outputs are
+added, each with its own gain:
+
+    H(z) = sum_k g_k n_k / A_k(z)
+
+n_k normalizes section k to gain 1 at its own center frequency, so g_k is
+that resonator's peak gain (gain_db = 20 log10 g_k). Since
+A_k(e^{j theta}) = (1 - r)(1 - r e^{-2j theta}),
+n_k = (1 - r) sqrt(1 - 2 r cos(2 theta) + r^2).
+
+Compared with a cascade (product of sections), a parallel bank lets each
+peak's level be set independently, and the sum creates anti-resonances
+(dips) between peaks, as many natural sound bodies have.
 
 Two renderers are provided:
     render_reference -- NumPy + scipy.signal.lfilter (time domain). This is
@@ -37,13 +48,24 @@ def resonator_denominator(f_hz, q, fs, xp=np):
     return xp.stack([xp.ones_like(radius), -2.0 * radius * xp.cos(theta), radius**2])
 
 
-def cascade_denominator(f_hz, q, fs, xp=np):
-    """Multiply the resonator polynomials into one denominator A(z).
+def peak_normalization(f_hz, q, fs, xp=np):
+    """n = (1 - r) sqrt(1 - 2 r cos(2 theta) + r^2): makes |n / A(e^{j theta})| = 1."""
+    radius = xp.exp(-np.pi * (f_hz / q) / fs)
+    theta = 2.0 * np.pi * f_hz / fs
+    return (1.0 - radius) * xp.sqrt(1.0 - 2.0 * radius * xp.cos(2.0 * theta) + radius**2)
 
-    Args:
-        f_hz, q: sequences of length K.
-    Returns:
-        Array of length 2K + 1, starting with 1.
+
+def section_gains(f_hz, q, gain_db, fs, xp=np):
+    """Numerator of each section: g_k * n_k (linear)."""
+    if gain_db is None:
+        gain_db = xp.zeros_like(xp.asarray(f_hz, dtype=float))
+    return 10.0 ** (xp.asarray(gain_db) / 20.0) * peak_normalization(xp.asarray(f_hz), xp.asarray(q), fs, xp)
+
+
+def cascade_denominator(f_hz, q, fs, xp=np):
+    """Product of the resonator polynomials: the polynomial with all the poles.
+
+    Used by LPC (whose all-pole model has exactly these poles) and its tests.
     """
     denominator = xp.ones(1)
     for k in range(len(f_hz)):
@@ -85,31 +107,37 @@ def make_source(cfg, rate_hz, source_type="clicks", phase_samples=0.0, seed=0, n
     return click_train(n_samples, rate_hz, cfg["fs"], phase_samples)
 
 
-def render_reference(source, f_hz, q, cfg, gain=1.0, keep=None):
-    """Filter the source with scipy.signal.lfilter; return the last `keep` samples.
+def render_reference(source, f_hz, q, cfg, gain_db=None, keep=None):
+    """Sum of each section's scipy.signal.lfilter output; return the last `keep` samples.
 
+    gain_db: per-resonator peak gains in dB (default 0 dB each).
     keep defaults to cfg["segment_len"].
     """
     if keep is None:
         keep = cfg["segment_len"]
-    denominator = cascade_denominator(np.asarray(f_hz, float), np.asarray(q, float), cfg["fs"])
-    output = lfilter([gain], denominator, source)
+    f_hz, q = np.asarray(f_hz, float), np.asarray(q, float)
+    numerators = section_gains(f_hz, q, gain_db, cfg["fs"])
+    output = np.zeros(len(source))
+    for k in range(len(f_hz)):
+        output += lfilter([numerators[k]], resonator_denominator(f_hz[k], q[k], cfg["fs"]), source)
     return output[-keep:]
 
 
-def render_jax(source, f_hz, q, cfg, gain=1.0):
+def render_jax(source, f_hz, q, cfg, gain_db=None):
     """Differentiable render in the frequency domain.
 
-    Y(w) = gain * S(w) / A(w), computed with FFTs of length 2T (T = source
-    length). The zero padding to 2T keeps the circular convolution from
-    wrapping the filter's tail back onto the start; the remaining error is
-    the impulse response beyond T samples, which is negligible within the
-    configured Q bounds (checked in tests/test_synth.py).
+    Y(w) = S(w) * sum_k g_k n_k / A_k(w), computed with FFTs of length 2T
+    (T = source length). The zero padding to 2T keeps the circular
+    convolution from wrapping the filters' tails back onto the start; the
+    remaining error is the impulse response beyond T samples, which is
+    negligible with the bandwidth floor (checked in tests/test_synth.py).
     """
     total_len = source.shape[0]
     fft_len = 2 * total_len
-    denominator = cascade_denominator(f_hz, q, cfg["fs"], xp=jnp)
-    source_spectrum = jnp.fft.rfft(source, fft_len)
-    filter_spectrum = jnp.fft.rfft(denominator, fft_len)
-    output = jnp.fft.irfft(gain * source_spectrum / filter_spectrum, fft_len)[:total_len]
+    numerators = section_gains(f_hz, q, gain_db, cfg["fs"], xp=jnp)
+    response = 0.0
+    for k in range(len(f_hz)):
+        denominator = resonator_denominator(f_hz[k], q[k], cfg["fs"], xp=jnp)
+        response = response + numerators[k] / jnp.fft.rfft(denominator, fft_len)
+    output = jnp.fft.irfft(jnp.fft.rfft(source, fft_len) * response, fft_len)[:total_len]
     return output[total_len - cfg["segment_len"]:]

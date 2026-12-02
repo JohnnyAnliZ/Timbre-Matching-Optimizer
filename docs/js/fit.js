@@ -1,7 +1,7 @@
 // LPC, rate/source choice and the browser fit (LPC start, then Adam via tfloss.js).
 // Mirrors timbre/lpc.py, timbre/params.py and timbre/fit.py (prepare_target).
 // No DOM code; Node's tests/parity.mjs imports this file.
-import { cepstralDistance, estimateRate, makeSource, powerSpectrum, render, timbreFeatures } from "./dsp.js";
+import { cepstralDistance, envelopeRate, estimateRate, makeSource, powerSpectrum, render, timbreFeatures } from "./dsp.js";
 import { adamRefine } from "./tfloss.js";
 
 /** r[k] = sum_n x[n] x[n+k], k = 0..maxLag. */
@@ -76,9 +76,10 @@ export function rootsToResonators(a, fs) {
   return { f: out.map((r) => r.f), q: out.map((r) => r.q) };
 }
 
-/** K resonators from LPC of order 2K, padded and clipped like lpc.lpc_resonators. */
+/** K resonators {f, q, g (dB, resonator 1 = 0)} from LPC of order 2K, padded and clipped like lpc.lpc_resonators. */
 export function lpcResonators(segment, k, cfg) {
-  let { f, q } = rootsToResonators(lpcCoefficients(segment, 2 * k), cfg.fs);
+  const a = lpcCoefficients(segment, 2 * k);
+  let { f, q } = rootsToResonators(a, cfg.fs);
   const missing = k - f.length;
   for (let i = 0; i < missing; i++) {
     const lo = cfg.f_min_hz * 2, hi = cfg.f_max_hz / 2;
@@ -86,49 +87,84 @@ export function lpcResonators(segment, k, cfg) {
     q.push(2);
   }
   const clip = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-  const pairs = f.slice(0, k).map((fi, i) => [clip(fi, cfg.f_min_hz, cfg.f_max_hz), clip(q[i], cfg.q_min, cfg.q_max)]);
+  const pairs = f.slice(0, k).map((fi, i) => {
+    const fc = clip(fi, cfg.f_min_hz, cfg.f_max_hz);
+    return [fc, clip(q[i], cfg.q_min, fc / cfg.min_bandwidth_hz)];
+  });
   pairs.sort((x, y) => x[0] - y[0]);
-  return { f: pairs.map((p) => p[0]), q: pairs.map((p) => p[1]) };
+  // Gains: the LPC model's |1 / A(e^jw)| at each resonator, in dB relative to resonator 1.
+  const responseDb = pairs.map(([fc]) => {
+    const w = 2 * Math.PI * fc / cfg.fs;
+    let re = 0, im = 0;
+    a.forEach((ai, i) => { re += ai * Math.cos(w * i); im -= ai * Math.sin(w * i); });
+    return -20 * Math.log10(Math.max(Math.hypot(re, im), 1e-12));
+  });
+  const g = responseDb.map((d) => clip(d - responseDb[0], -cfg.gain_range_db, cfg.gain_range_db));
+  return { f: pairs.map((p) => p[0]), q: pairs.map((p) => p[1]), g };
 }
 
-/** Unconstrained u (2K) -> {f, q}: sigmoid then log-scale placement inside the bounds. */
+/** Largest allowed Q at frequency f: every resonator is at least min_bandwidth_hz wide. */
+export const qCeiling = (f, cfg) => f / cfg.min_bandwidth_hz;
+
+/**
+ * Unconstrained u (3K-1) -> {f, q, g} as params.to_physical: f log-scaled in
+ * its bounds, Q log-scaled in [q_min, f / min_bandwidth_hz], gains of
+ * resonators 2..K in +-gain_range_db relative to resonator 1 (g[0] = 0).
+ */
 export function toPhysical(u, k, cfg) {
-  const place = (v, lo, hi) => lo * (hi / lo) ** (1 / (1 + Math.exp(-v)));
-  return {
-    f: u.slice(0, k).map((v) => place(v, cfg.f_min_hz, cfg.f_max_hz)),
-    q: u.slice(k).map((v) => place(v, cfg.q_min, cfg.q_max)),
-  };
+  const sigmoid = (v) => 1 / (1 + Math.exp(-v));
+  const f = u.slice(0, k).map((v) => cfg.f_min_hz * (cfg.f_max_hz / cfg.f_min_hz) ** sigmoid(v));
+  const q = u.slice(k, 2 * k).map((v, i) => cfg.q_min * (qCeiling(f[i], cfg) / cfg.q_min) ** sigmoid(v));
+  const g = [0, ...u.slice(2 * k).map((v) => -cfg.gain_range_db + 2 * cfg.gain_range_db * sigmoid(v))];
+  return { f, q, g };
 }
 
-/** Inverse of toPhysical (fractions clipped to [1e-4, 1 - 1e-4]). */
-export function toUnconstrained(f, q, cfg) {
-  const logit = (v, lo, hi) => {
-    const x = Math.min(1 - 1e-4, Math.max(1e-4, Math.log(v / lo) / Math.log(hi / lo)));
-    return Math.log(x / (1 - x));
-  };
-  return [...f.map((v) => logit(v, cfg.f_min_hz, cfg.f_max_hz)), ...q.map((v) => logit(v, cfg.q_min, cfg.q_max))];
+/** Inverse of toPhysical (fractions clipped to [1e-4, 1 - 1e-4]; gains taken relative to resonator 1). */
+export function toUnconstrained(f, q, g, cfg) {
+  const logit = (x) => { x = Math.min(1 - 1e-4, Math.max(1e-4, x)); return Math.log(x / (1 - x)); };
+  return [
+    ...f.map((v) => logit(Math.log(v / cfg.f_min_hz) / Math.log(cfg.f_max_hz / cfg.f_min_hz))),
+    ...q.map((v, i) => logit(Math.log(v / cfg.q_min) / Math.log(qCeiling(f[i], cfg) / cfg.q_min))),
+    ...g.slice(1).map((v) => logit((v - g[0] + cfg.gain_range_db) / (2 * cfg.gain_range_db))),
+  ];
 }
 
-/** Cepstral distance between the target features and the model {f, q} with a given source. */
-export function modelDistance(cfg, source, f, q, targetFeatures) {
-  return cepstralDistance(timbreFeatures(render(cfg, source, f, q), cfg), targetFeatures);
+/** Cepstral distance between the target features and the model {f, q, g} with a given source. */
+export function modelDistance(cfg, source, f, q, g, targetFeatures) {
+  return cepstralDistance(timbreFeatures(render(cfg, source, f, q, g), cfg), targetFeatures);
 }
 
 /**
- * Rate, source type ("clicks"/"noise") and features of a target segment.
- * Clicks if the cepstral peak clears voicing_threshold; otherwise the source
- * whose LPC-fit render is closer in cepstral distance (as fit.choose_source).
+ * Source type and click rate, as fit.choose_excitation: two rate detectors
+ * (cepstrum, confident above voicing_threshold; amplitude envelope, confident
+ * above envelope_threshold).
+ *   cepstrum confident, envelope not or agreeing (< 50 cents) -> clicks at the cepstral rate
+ *   only the envelope confident                              -> clicks at the envelope rate
+ *   both confident, disagreeing                              -> clicks at either rate
+ *   neither, weak cepstral rate < weak_cepstrum_min_rate_hz  -> noise
+ *   neither                                                  -> clicks at the cepstral rate, or noise
+ * Two candidates are settled by rendering the LPC fit with each and keeping
+ * the smaller cepstral distance. Returns {sourceType, rateHz}.
  */
+export function chooseExcitation(segment, features, k, cfg) {
+  const cep = estimateRate(segment, cfg), env = envelopeRate(segment, cfg);
+  const envOk = env.confidence >= cfg.envelope_threshold;
+  const agree = envOk && Math.abs(1200 * Math.log2(cep.rateHz / env.rateHz)) < 50;
+  if (cep.voiced && (agree || !envOk)) return { sourceType: "clicks", rateHz: cep.rateHz };
+  if (envOk && !cep.voiced) return { sourceType: "clicks", rateHz: env.rateHz };
+  if (!cep.voiced && cep.rateHz < cfg.weak_cepstrum_min_rate_hz) return { sourceType: "noise", rateHz: cep.rateHz };
+  const candidates = cep.voiced
+    ? [{ sourceType: "clicks", rateHz: cep.rateHz }, { sourceType: "clicks", rateHz: env.rateHz }]
+    : [{ sourceType: "clicks", rateHz: cep.rateHz }, { sourceType: "noise", rateHz: cep.rateHz }];
+  const init = lpcResonators(segment, k, cfg);
+  const distance = (c) => modelDistance(cfg, makeSource(cfg, c.rateHz, c.sourceType), init.f, init.q, init.g, features);
+  return distance(candidates[0]) <= distance(candidates[1]) ? candidates[0] : candidates[1];
+}
+
+/** Excitation, source signal and features of a target segment (as fit.prepare_target). */
 export function prepareTarget(segment, cfg, k) {
   const features = timbreFeatures(segment, cfg);
-  const { rateHz, voiced } = estimateRate(segment, cfg);
-  let sourceType = "clicks";
-  if (!voiced) {
-    const { f, q } = lpcResonators(segment, k, cfg);
-    const dClicks = modelDistance(cfg, makeSource(cfg, rateHz, "clicks"), f, q, features);
-    const dNoise = modelDistance(cfg, makeSource(cfg, rateHz, "noise"), f, q, features);
-    sourceType = dClicks < dNoise ? "clicks" : "noise";
-  }
+  const { sourceType, rateHz } = chooseExcitation(segment, features, k, cfg);
   return { features, rateHz, sourceType, source: makeSource(cfg, rateHz, sourceType) };
 }
 
@@ -159,18 +195,20 @@ export function pickSteadySegment(x, cfg) {
  * Full browser fit: rate + source -> LPC -> Adam on the cepstral distance with
  * exact TensorFlow.js gradients (tfloss.js). The reported distance is the
  * float64 time-domain loss (modelDistance), the same one Python reports.
- * Returns {rateHz, sourceType, lpc: {f, q, distance}, refined: {f, q, distance}, steps, timeS}.
+ * Returns {rateHz, sourceType, lpc: {f, q, g, distance}, refined: {f, q, g, distance}, steps, timeS};
+ * g = peak gains in dB, the loudest resonator at 0 dB.
  */
 export async function fitSegment(segment, k, cfg, onProgress) {
   const t0 = performance.now();
   const target = prepareTarget(segment, cfg, k);
   const init = lpcResonators(segment, k, cfg);
-  const lpc = { ...init, distance: modelDistance(cfg, target.source, init.f, init.q, target.features) };
+  const lpc = { ...init, distance: modelDistance(cfg, target.source, init.f, init.q, init.g, target.features) };
   const result = await adamRefine(cfg, k, { sourceType: target.sourceType, rateHz: target.rateHz }, target.features,
-    toUnconstrained(init.f, init.q, cfg), { steps: cfg.browser_adam_steps, learningRate: cfg.browser_adam_lr, onProgress });
+    toUnconstrained(init.f, init.q, init.g, cfg), { steps: cfg.browser_adam_steps, learningRate: cfg.browser_adam_lr, onProgress });
   const p = toPhysical(result.u, k, cfg);
   const order = p.f.map((_, i) => i).sort((i, j) => p.f[i] - p.f[j]);
-  const f = order.map((i) => p.f[i]), q = order.map((i) => p.q[i]);
-  const refined = { f, q, distance: modelDistance(cfg, target.source, f, q, target.features) };
+  const loudest = Math.max(...p.g);
+  const f = order.map((i) => p.f[i]), q = order.map((i) => p.q[i]), g = order.map((i) => p.g[i] - loudest);
+  const refined = { f, q, g, distance: modelDistance(cfg, target.source, f, q, g, target.features) };
   return { rateHz: target.rateHz, sourceType: target.sourceType, lpc, refined, steps: result.steps, timeS: (performance.now() - t0) / 1000 };
 }
