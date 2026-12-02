@@ -1,11 +1,11 @@
 :root {
   --bg: #fff; --fg: #1a1a1a; --muted: #777; --grid: #e4e4e4;
-  --c1: #1f6fd1; --c2: #d1601f; --c3: #2a9d4b; --c4: #9b4fd1;
+  --c1: #1f6fd1; --c2: #d1601f; --c3: #2a9d4b; --c4: #9b4fd1; --c5: #c2185b; --c6: #8a7a00;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #161616; --fg: #e8e8e8; --muted: #999; --grid: #333;
-    --c1: #6aa8ff; --c2: #ff9a5c; --c3: #5fd384; --c4: #c79bff;
+    --c1: #6aa8ff; --c2: #ff9a5c; --c3: #5fd384; --c4: #c79bff; --c5: #ff7fae; --c6: #e3cf4a;
   }
 }
 body { margin: 0; background: var(--bg); color: var(--fg); font-family: system-ui, sans-serif; line-height: 1.45; }

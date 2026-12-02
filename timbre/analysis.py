@@ -153,6 +153,16 @@ def log_spectrum_db(segment, cfg, frequencies_hz):
     return out
 
 
+def real_cepstrum(segment, cfg):
+    """Real cepstrum: inverse FFT of the log power spectrum (n_fft values).
+
+    Index q is the quefrency in samples; a click train with period P samples
+    gives a peak at q = P. Uses the low floor rate_log_floor_rel.
+    """
+    power = np.asarray(power_spectrum(np.asarray(segment, float), cfg))
+    return np.fft.irfft(np.log(power + cfg["rate_log_floor_rel"] * power.max()), cfg["n_fft"])
+
+
 def estimate_rate(segment, cfg):
     """Click rate from the real-cepstrum peak.
 
@@ -175,8 +185,7 @@ def estimate_rate(segment, cfg):
     Returns:
         (rate_hz, peak_value, voiced)
     """
-    power = np.asarray(power_spectrum(np.asarray(segment, float), cfg))
-    cepstrum = np.fft.irfft(np.log(power + cfg["rate_log_floor_rel"] * power.max()), cfg["n_fft"])
+    cepstrum = real_cepstrum(segment, cfg)
     q_lo = int(np.ceil(cfg["fs"] / cfg["rate_max_hz"]))
     q_hi = int(np.floor(cfg["fs"] / cfg["rate_min_hz"]))
     tallest = q_lo + int(np.argmax(cepstrum[q_lo:q_hi + 1]))

@@ -1,7 +1,8 @@
 // Checks docs/js/*.js against Python reference outputs in tests/parity.json.
 // Run: node tests/parity.mjs   (after: python scripts/export_parity.py)
 import { readFileSync } from "node:fs";
-import { cascadeDenominator, cepstralDistance, estimateRate, logEnvelopeDb, makeSource, melCepstrum, render, timbreFeatures } from "../docs/js/dsp.js";
+import { cascadeDenominator, cepstralDistance, estimateRate, logEnvelopeDb, makeSource, melCepstrum, realCepstrum, render, timbreFeatures } from "../docs/js/dsp.js";
+import { initTf, valueAndGrad } from "../docs/js/tfloss.js";
 import { lpcCoefficients, lpcResonators, toPhysical, toUnconstrained } from "../docs/js/fit.js";
 
 const cfg = JSON.parse(readFileSync(new URL("../docs/config.json", import.meta.url)));
@@ -28,6 +29,7 @@ ref.cases.forEach((c, i) => {
   compare(`${tag} envelope dB`, logEnvelopeDb(ceps, cfg).db, c.envelope_db, 1e-8, false);
   const rate = estimateRate(Float64Array.from(c.segment), cfg);
   compare(`${tag} rate estimate`, [rate.rateHz, rate.peak], [c.rate.rate_hz, c.rate.peak], 1e-9);
+  compare(`${tag} real cepstrum`, Array.from(realCepstrum(Float64Array.from(c.segment), cfg).subarray(0, c.real_cepstrum.length)), c.real_cepstrum, 1e-9, false);
   if (rate.voiced !== c.rate.voiced) { failures++; console.log(`FAIL ${tag} voiced flag`); }
   const k = c.f_hz.length;
   compare(`${tag} LPC coefficients`, Array.from(lpcCoefficients(c.segment, 2 * k)), c.lpc_a, 1e-9);
@@ -41,6 +43,13 @@ compare("cepstral distance", [cepstralDistance(f0, f1)], [ref.distance_0_1], 1e-
 compare("to_unconstrained", toUnconstrained([500, 2000], [5, 20], cfg), ref.unconstrained, 1e-9);
 const back = toPhysical(ref.unconstrained, 2, cfg);
 compare("to_physical", [...back.f, ...back.q], [...ref.physical_f_hz, ...ref.physical_q], 1e-9);
+
+// TensorFlow.js loss (float32, harmonic steady state, see tfloss.js) vs. JAX
+// (float64, full render): agreement within 0.1% (value) and 1% (gradient).
+await initTf();
+const tfLoss = valueAndGrad(cfg, 2, { sourceType: "clicks", rateHz: ref.loss.rate_hz }, f0, ref.loss.u);
+compare("TF.js loss value vs JAX", [tfLoss.value], [ref.loss.value], 1e-3);
+compare("TF.js loss gradient vs JAX", tfLoss.grad, ref.loss.grad, 1e-2);
 
 console.log(failures === 0 ? "\nAll parity checks passed." : `\n${failures} parity check(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

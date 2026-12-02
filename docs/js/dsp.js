@@ -136,7 +136,7 @@ export function melFilterbank(cfg) {
 }
 
 /** Orthonormal DCT-II basis row n evaluated at a (possibly fractional) band position. */
-function dctBasis(n, position, nIn) {
+export function dctBasis(n, position, nIn) {
   return n === 0 ? Math.sqrt(1 / nIn) : Math.sqrt(2 / nIn) * Math.cos(Math.PI * n * (position + 0.5) / nIn);
 }
 
@@ -154,10 +154,16 @@ export function melCepstrum(segment, cfg) {
   return c;
 }
 
+/** Sinusoidal lifter weights for c1..cL. */
+export function lifterWeights(cfg) {
+  const L = cfg.lifter;
+  return Array.from({ length: cfg.n_ceps }, (_, i) => 1 + 0.5 * L * Math.sin(Math.PI * (i + 1) / L));
+}
+
 /** Liftered c1..cL: the vector compared by cepstralDistance. */
 export function timbreFeatures(segment, cfg) {
-  const c = melCepstrum(segment, cfg), L = cfg.lifter;
-  return Array.from({ length: cfg.n_ceps }, (_, i) => c[i + 1] * (1 + 0.5 * L * Math.sin(Math.PI * (i + 1) / L)));
+  const c = melCepstrum(segment, cfg);
+  return lifterWeights(cfg).map((w, i) => c[i + 1] * w);
 }
 
 /** Euclidean distance between two feature vectors (gain- and mostly pitch-invariant). */
@@ -168,11 +174,11 @@ export function cepstralDistance(a, b) {
 }
 
 /**
- * Click rate from the real-cepstrum peak between fs/rate_max and fs/rate_min,
- * with the same multiple-period (octave error) check and parabolic refinement
- * as analysis.estimate_rate. Returns {rateHz, peak, voiced}.
+ * Real cepstrum (inverse FFT of the log power spectrum), n_fft values; index =
+ * quefrency in samples. A click train with period P samples peaks at index P.
+ * Mirrors analysis.real_cepstrum (low floor rate_log_floor_rel).
  */
-export function estimateRate(segment, cfg) {
+export function realCepstrum(segment, cfg) {
   const power = powerSpectrum(segment, cfg), nfft = cfg.n_fft;
   let max = 0;
   for (const p of power) max = Math.max(max, p);
@@ -182,7 +188,16 @@ export function estimateRate(segment, cfg) {
     if (i > 0 && i < nfft / 2) re[nfft - i] = re[i];
   }
   fft(re, im); // The log spectrum is real and even, so a forward FFT / n is the inverse FFT.
-  const ceps = re.map((v) => v / nfft);
+  return re.map((v) => v / nfft);
+}
+
+/**
+ * Click rate from the real-cepstrum peak between fs/rate_max and fs/rate_min,
+ * with the same multiple-period (octave error) check and parabolic refinement
+ * as analysis.estimate_rate. Returns {rateHz, peak, peakIndex, voiced}.
+ */
+export function estimateRate(segment, cfg) {
+  const ceps = realCepstrum(segment, cfg);
   const qLo = Math.ceil(cfg.fs / cfg.rate_max_hz), qHi = Math.floor(cfg.fs / cfg.rate_min_hz);
   let tallest = qLo;
   for (let q = qLo; q <= qHi; q++) if (ceps[q] > ceps[tallest]) tallest = q;
@@ -197,7 +212,7 @@ export function estimateRate(segment, cfg) {
   const [l, m, r] = [ceps[peak - 1], ceps[peak], ceps[peak + 1]];
   const curve = l - 2 * m + r;
   const offset = Math.min(0.5, Math.max(-0.5, curve < 0 ? 0.5 * (l - r) / curve : 0)); // vertex between neighbours
-  return { rateHz: cfg.fs / (peak + offset), peak: m, voiced: m >= cfg.voicing_threshold };
+  return { rateHz: cfg.fs / (peak + offset), peak: m, peakIndex: peak, voiced: m >= cfg.voicing_threshold };
 }
 
 /** Smooth envelope in dB from c0..cL at envelope_points positions; returns {freqs, db}. */

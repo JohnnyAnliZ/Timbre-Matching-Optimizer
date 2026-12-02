@@ -2,15 +2,21 @@
 
 For a few click-train cases, saves the rendered segment, mel cepstrum,
 envelope, rate estimate, LPC coefficients and LPC resonators, plus the
-parameter mapping and one cepstral distance. Noise is excluded because
-the two languages use different random generators.
+parameter mapping and one cepstral distance, the real cepstrum, and a
+JAX value_and_grad of the fitting loss for the TensorFlow.js loss to match.
+Noise renders are excluded because the two languages use different random
+generators.
 
 Writes tests/parity.json.
 """
 import numpy as np
 
 from _common import REPO_ROOT
-from timbre.analysis import cepstral_distance, estimate_rate, log_envelope_db, mel_cepstrum, timbre_features
+import jax.numpy as jnp
+
+from timbre.analysis import (cepstral_distance, estimate_rate, log_envelope_db, mel_cepstrum, real_cepstrum,
+                             timbre_features)
+from timbre.fit import loss_functions
 from timbre.config import load_config
 from timbre.io import write_json
 from timbre.lpc import lpc_coefficients, lpc_resonators
@@ -41,6 +47,7 @@ def main():
             "mel_cepstrum": cepstrum,
             "envelope_db": log_envelope_db(cepstrum, cfg)[1],
             "rate": {"rate_hz": rate_hz, "peak": peak, "voiced": voiced},
+            "real_cepstrum": real_cepstrum(segment, cfg)[:int(cfg["fs"] / cfg["rate_min_hz"]) + 2],
             "lpc_a": lpc_coefficients(segment, 2 * k),
             "lpc_f_hz": lpc_f, "lpc_q": lpc_q,
         })
@@ -48,7 +55,14 @@ def main():
     features = [np.asarray(timbre_features(np.asarray(c["segment"]), cfg)) for c in cases]
     u = to_unconstrained([500.0, 2000.0], [5.0, 20.0], cfg)
     f_back, q_back = to_physical(u, 2, cfg)
+    # Fitting loss and its gradient at a point away from the optimum: target =
+    # case 0, model = 2 resonators with a phase-0 click source at the same rate.
+    loss_u = to_unconstrained([900.0, 2400.0], [8.0, 15.0], cfg)
+    loss_source = make_source(cfg, CASES[0]["rate_hz"])
+    value, grad = loss_functions(2, cfg)["value_and_grad"](jnp.asarray(loss_u), loss_source, jnp.asarray(features[0]))
+
     write_json(REPO_ROOT / "tests" / "parity.json", {
+        "loss": {"u": loss_u, "rate_hz": CASES[0]["rate_hz"], "value": float(value), "grad": np.asarray(grad)},
         "cases": cases,
         "distance_0_1": float(cepstral_distance(features[0], features[1])),
         "unconstrained": u, "physical_f_hz": np.asarray(f_back), "physical_q": np.asarray(q_back),

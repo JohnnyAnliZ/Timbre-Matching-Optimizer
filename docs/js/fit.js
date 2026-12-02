@@ -1,7 +1,8 @@
-// LPC, rate/source choice and Nelder-Mead refinement for the browser.
+// LPC, rate/source choice and the browser fit (LPC start, then Adam via tfloss.js).
 // Mirrors timbre/lpc.py, timbre/params.py and timbre/fit.py (prepare_target).
 // No DOM code; Node's tests/parity.mjs imports this file.
 import { cepstralDistance, estimateRate, makeSource, powerSpectrum, render, timbreFeatures } from "./dsp.js";
+import { adamRefine } from "./tfloss.js";
 
 /** r[k] = sum_n x[n] x[n+k], k = 0..maxLag. */
 export function autocorrelation(x, maxLag) {
@@ -155,71 +156,21 @@ export function pickSteadySegment(x, cfg) {
 }
 
 /**
- * Nelder-Mead simplex minimization with restarts at the best point while the
- * evaluation budget lasts. Yields to the browser every 20 evaluations and
- * reports progress via onProgress(evals, best).
- */
-export async function nelderMead(fn, x0, { maxEvals = 800, step = 0.3, onProgress = () => {} } = {}) {
-  const n = x0.length;
-  let evals = 0, best = { x: x0.slice(), v: Infinity };
-  const evaluate = async (x) => {
-    const v = fn(x);
-    evals++;
-    if (v < best.v) best = { x: x.slice(), v };
-    if (evals % 20 === 0) { onProgress(evals, best.v); await new Promise((r) => setTimeout(r, 0)); }
-    return v;
-  };
-  const combine = (a, b, t) => a.map((ai, i) => ai + t * (b[i] - ai)); // a + t (b - a)
-  while (evals < maxEvals - n - 1) {
-    let simplex = [{ x: best.x.slice() }];
-    for (let i = 0; i < n; i++) { const x = best.x.slice(); x[i] += step; simplex.push({ x }); }
-    for (const s of simplex) s.v = await evaluate(s.x);
-    const startBest = best.v;
-    while (evals < maxEvals) {
-      simplex.sort((a, b) => a.v - b.v);
-      if (simplex[n].v - simplex[0].v < 1e-6) break;
-      const centroid = simplex.slice(0, n).reduce((c, s) => c.map((ci, i) => ci + s.x[i] / n), new Array(n).fill(0));
-      const worst = simplex[n];
-      const reflected = combine(centroid, worst.x, -1), vr = await evaluate(reflected);
-      if (vr < simplex[0].v) {
-        const expanded = combine(centroid, worst.x, -2), ve = await evaluate(expanded);
-        simplex[n] = ve < vr ? { x: expanded, v: ve } : { x: reflected, v: vr };
-      } else if (vr < simplex[n - 1].v) {
-        simplex[n] = { x: reflected, v: vr };
-      } else {
-        const contracted = combine(centroid, worst.x, 0.5), vc = await evaluate(contracted);
-        if (vc < worst.v) simplex[n] = { x: contracted, v: vc };
-        else for (let i = 1; i <= n; i++) {
-          const x = combine(simplex[0].x, simplex[i].x, 0.5);
-          simplex[i] = { x, v: await evaluate(x) };
-        }
-      }
-    }
-    if (best.v > startBest - 1e-6 && startBest !== Infinity) break; // a restart found nothing better
-  }
-  onProgress(evals, best.v);
-  return { x: best.x, value: best.v, evals };
-}
-
-/**
- * Full browser fit: rate + source -> LPC -> Nelder-Mead on cepstral distance.
- * Returns {rateHz, sourceType, lpc: {f, q, distance}, refined: {f, q, distance}, evals, timeS}.
+ * Full browser fit: rate + source -> LPC -> Adam on the cepstral distance with
+ * exact TensorFlow.js gradients (tfloss.js). The reported distance is the
+ * float64 time-domain loss (modelDistance), the same one Python reports.
+ * Returns {rateHz, sourceType, lpc: {f, q, distance}, refined: {f, q, distance}, steps, timeS}.
  */
 export async function fitSegment(segment, k, cfg, onProgress) {
   const t0 = performance.now();
   const target = prepareTarget(segment, cfg, k);
   const init = lpcResonators(segment, k, cfg);
   const lpc = { ...init, distance: modelDistance(cfg, target.source, init.f, init.q, target.features) };
-  const objective = (u) => { const p = toPhysical(u, k, cfg); return modelDistance(cfg, target.source, p.f, p.q, target.features); };
-  // Two Nelder-Mead runs from the LPC start: a small initial simplex polishes a
-  // good start, a large one escapes a poor start. Each gets half the budget.
-  const u0 = toUnconstrained(init.f, init.q, cfg), half = Math.floor(cfg.browser_max_evals / 2);
-  const small = await nelderMead(objective, u0, { maxEvals: half, step: 0.3, onProgress });
-  const large = await nelderMead(objective, u0, { maxEvals: half, step: 1.0, onProgress: (n, v) => onProgress(small.evals + n, Math.min(v, small.value)) });
-  const result = large.value < small.value ? large : small;
-  result.evals = small.evals + large.evals;
-  const p = toPhysical(result.x, k, cfg);
+  const result = await adamRefine(cfg, k, { sourceType: target.sourceType, rateHz: target.rateHz }, target.features,
+    toUnconstrained(init.f, init.q, cfg), { steps: cfg.browser_adam_steps, learningRate: cfg.browser_adam_lr, onProgress });
+  const p = toPhysical(result.u, k, cfg);
   const order = p.f.map((_, i) => i).sort((i, j) => p.f[i] - p.f[j]);
-  const refined = { f: order.map((i) => p.f[i]), q: order.map((i) => p.q[i]), distance: result.value };
-  return { rateHz: target.rateHz, sourceType: target.sourceType, lpc, refined, evals: result.evals + 1, timeS: (performance.now() - t0) / 1000 };
+  const f = order.map((i) => p.f[i]), q = order.map((i) => p.q[i]);
+  const refined = { f, q, distance: modelDistance(cfg, target.source, f, q, target.features) };
+  return { rateHz: target.rateHz, sourceType: target.sourceType, lpc, refined, steps: result.steps, timeS: (performance.now() - t0) / 1000 };
 }

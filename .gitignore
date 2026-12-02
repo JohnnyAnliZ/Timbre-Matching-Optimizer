@@ -3,3 +3,4 @@ __pycache__/
 .pytest_cache/
 data_raw/
 scratch_probe.py
+node_modules/

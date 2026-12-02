@@ -1,0 +1,29 @@
+{
+  "name": "creature-timbre",
+  "version": "1.0.0",
+  "description": "Dev tooling only: vendors TensorFlow.js into docs/vendor and runs the JS parity test.",
+  "directories": {
+    "doc": "docs",
+    "test": "tests"
+  },
+  "scripts": {
+    "vendor": "esbuild tools/tf_entry.js --bundle --minify --format=esm --legal-comments=eof --platform=browser --define:process.versions.node=undefined --outfile=docs/vendor/tf.js",
+    "parity": "node tests/parity.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JohnnyAnliZ/Timbre-Matching-Optimizer.git"
+  },
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/JohnnyAnliZ/Timbre-Matching-Optimizer/issues"
+  },
+  "homepage": "https://github.com/JohnnyAnliZ/Timbre-Matching-Optimizer#readme",
+  "devDependencies": {
+    "@tensorflow/tfjs-backend-cpu": "^4.22.0",
+    "@tensorflow/tfjs-core": "^4.22.0",
+    "esbuild": "^0.28.2"
+  },
+  "private": true,
+  "license": "MIT"
+}

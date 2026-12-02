@@ -72,7 +72,8 @@ function legend(ctx, items) {
 
 /**
  * Line plot. series: [{x, y, label, color (CSS var name), width, dash}].
- * opts: xRange, yRange (auto if missing), xLog, xLabel, yLabel, markers: [{x, label}].
+ * opts: xRange, yRange (auto if missing), xLog, xLabel, yLabel,
+ * markers: [{x, label}] (vertical lines), hlines: [{y, label}] (horizontal lines).
  */
 export function linePlot(canvas, series, opts = {}) {
   const { ctx, w, h } = setup(canvas);
@@ -92,6 +93,11 @@ export function linePlot(canvas, series, opts = {}) {
   for (const m of opts.markers || []) {
     ctx.beginPath(); ctx.moveTo(X(m.x), PAD.top); ctx.lineTo(X(m.x), h - PAD.bottom); ctx.stroke();
     ctx.fillText(m.label, X(m.x) + 4, PAD.top + 12);
+  }
+  ctx.textAlign = "right";
+  for (const l of opts.hlines || []) {
+    ctx.beginPath(); ctx.moveTo(PAD.left, Y(l.y)); ctx.lineTo(w - PAD.right, Y(l.y)); ctx.stroke();
+    ctx.fillText(l.label, w - PAD.right - 4, Y(l.y) - 4);
   }
   ctx.restore();
   legend(ctx, series.filter((s) => s.label).map((s) => ({ label: s.label, color: css(s.color) })));

@@ -29,6 +29,11 @@
 
 <h3>Match</h3>
 <canvas id="envPlot"></canvas>
+<h3>Cepstra</h3>
+<p><b>Timbre coefficients.</b> The 20 liftered mel-cepstral coefficients that the cepstral distance compares: the distance is the straight-line length of (target − match). Low coefficients describe the broad tilt of the spectrum, higher ones finer peaks and valleys. For an example, thin lines show every method's fit.</p>
+<canvas id="cepsPlot"></canvas>
+<p><b>Rate cepstrum.</b> The real cepstrum of the log spectrum against quefrency. Regular harmonics at rate R make a peak at 1000/R ms. Above the voicing threshold the source is a click train at that rate; below it the page compares clicks and noise and keeps the closer one. A noise match has no peak.</p>
+<canvas id="rateCepsPlot"></canvas>
 <table id="paramTable"></table>
 <p><button id="playTarget">Play target</button> <button id="playMatch">Play match</button></p>
 <h3>Edit the match</h3>
@@ -56,7 +61,7 @@
 <hr>
 <p>18-660 Optimization course project. <a href="https://example.com/report.pdf">Report (placeholder)</a>.</p>
 <p id="credits"></p>
-<p>Code: MIT License. Example clips: <a href="https://github.com/karolpiczak/ESC-50">ESC-50</a> (K. J. Piczak), CC BY-NC 3.0, from freesound.org.</p>
+<p>Code: MIT License. Gradients: <a href="https://github.com/tensorflow/tfjs">TensorFlow.js</a> (Apache 2.0, vendored in vendor/tf.js). Example clips: <a href="https://github.com/karolpiczak/ESC-50">ESC-50</a> (K. J. Piczak), CC BY-NC 3.0, from freesound.org.</p>
 </footer>
 </main>
 <script type="module" src="js/app.js"></script>
