@@ -1,17 +1,19 @@
-"""Fit the worked examples shown on the page (3 synthetic, ESC-50 insects).
+"""Fit the worked examples shown on the page (3 synthetic + the chosen ESC-50 clips).
 
 For each example this writes, under docs/data/examples/:
     <id>.json         -- rate, source, truth (synthetic), fitted parameters,
                          distances, times, and envelopes for plotting
     <id>_target.wav   -- 1 s of the target, starting at the analysed segment
     <id>_<method>.wav -- 1 s of each method's match, at the target's level
-and an index.json listing the examples.
+and an index.json listing the examples. The folder is cleared first, so it
+holds only the current examples.
 
 The first segment_len samples of the target WAV are exactly the segment
 that was fitted, so the page can re-analyse it.
 Run scripts/fetch_clips.py first for the real examples.
 """
 import json
+import shutil
 
 import numpy as np
 
@@ -100,6 +102,7 @@ def main():
     cfg = load_config()
     n_play = int(cfg["fs"] * cfg["play_seconds"])
     index = []
+    shutil.rmtree(OUT_DIR, ignore_errors=True)  # generated folder: drop examples from earlier runs
 
     for meta in SYNTHETIC:
         print(meta["title"])
@@ -118,7 +121,7 @@ def main():
                 target_play = audio[len(audio) - n_play:]
                 start = len(audio) - n_play
             meta = {"id": "esc50_" + clip["filename"].replace(".wav", "").replace("-", "_"),
-                    "title": f"ESC-50 insects: {clip['filename']}"}
+                    "title": f"ESC-50 {clip['category']}: {clip['filename']}"}
             print(meta["title"], "segment at", round(start / cfg["fs"], 2), "s")
             credit = {"filename": clip["filename"], "freesound_id": clip["freesound_id"]}
             index.append(export_example(meta, target_play, REAL_K, cfg, credit=credit,

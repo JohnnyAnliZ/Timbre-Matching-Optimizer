@@ -7,6 +7,8 @@ import numpy as np
 import soundfile
 from scipy.signal import resample_poly
 
+from .analysis import estimate_rate
+
 
 def load_audio(path, fs):
     """Read an audio file, mix to mono and resample to fs (polyphase filter)."""
@@ -47,6 +49,39 @@ def pick_steady_segment(audio, cfg):
     loud = starts[energies >= np.median(energies)]
     fluxes = [spectral_flux(audio[s:s + length]) for s in loud]
     return int(loud[int(np.argmin(fluxes))])
+
+
+def clip_steadiness(audio, cfg):
+    """How steady a whole clip is, for choosing example clips (lower score = steadier).
+
+    The clip is cut into segment_len windows with a quarter-segment hop.
+    A window is "loud" if its energy is at least 0.25 x the loudest window's.
+        coverage    -- fraction of windows that are loud (a continuous sound
+                       scores near 1; a single call in silence scores low)
+        flux        -- median spectral flux of the loud windows (shape change
+                       within a window; 0 = steady spectrum)
+        rate_spread -- interquartile range, in cents, of the estimated click
+                       rate over the loud windows that are voiced; 0 when fewer
+                       than 3 are voiced (pitch glides and several animals
+                       calling at different rates make this large)
+    score = flux + rate_spread / 1200 + max(0, 0.5 - coverage)
+
+    Returns a dict with the score and its three parts.
+    """
+    length = cfg["segment_len"]
+    starts = np.arange(0, len(audio) - length + 1, length // 4)
+    windows = [audio[s:s + length] for s in starts]
+    energies = np.array([np.mean(w**2) for w in windows])
+    loud = [w for w, e in zip(windows, energies) if e >= 0.25 * energies.max()]
+    coverage = len(loud) / len(windows)
+    flux = float(np.median([spectral_flux(w) for w in loud]))
+    rates = [rate for rate, _, voiced in (estimate_rate(w, cfg) for w in loud) if voiced]
+    rate_spread = 0.0
+    if len(rates) >= 3:
+        cents = 1200.0 * np.log2(np.asarray(rates))
+        rate_spread = float(np.percentile(cents, 75) - np.percentile(cents, 25))
+    score = flux + rate_spread / 1200.0 + max(0.0, 0.5 - coverage)
+    return {"score": score, "coverage": coverage, "flux": flux, "rate_spread_cents": rate_spread}
 
 
 def write_wav(path, audio, fs, peak=0.9):
