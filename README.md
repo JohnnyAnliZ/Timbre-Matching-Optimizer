@@ -39,8 +39,8 @@ npm run vendor                       # bundle tools/tf_entry.js (tfjs-core, all 
 Run the scripts from the repository root. Each one writes into `docs/data/` (or `tests/`).
 
 ```bash
-python scripts/fetch_clips.py        # download ESC-50 crickets/insects/frog clips, rank by steadiness, keep the best 4
-python scripts/run_examples.py       # fit 3 synthetic + the downloaded clips -> docs/data/examples/*.json, *.wav
+python scripts/fetch_clips.py        # optional: download ESC-50 crickets/insects/frog clips, rank by steadiness (not used by the page)
+python scripts/run_examples.py       # fit 3 synthetic + 4 real recordings from data_raw/ -> docs/data/examples/*.json, *.wav
 python scripts/run_benchmark.py      # synthetic benchmark, 30 targets per K -> docs/data/benchmark.json (about 10 min)
 python scripts/run_benchmark.py 5    # 5: targets per K instead of 30, for a quick trial
 python scripts/run_stress.py         # click-rate sweep 100-1600 Hz -> docs/data/stress.json
@@ -52,12 +52,18 @@ python scripts/fit_local.py "Voiceless_palato-alveolar_sibilant.ogg" --source no
                                      # --k N: resonators (default 3); --start/--length S: selection in seconds (default: whole file)
 ```
 
-**Choosing the example clips.** `fetch_clips.py` scores every clip with `timbre.io.clip_steadiness` and keeps the steadiest 2 crickets, 1 insects and 1 frog clip, at most one per freesound recording. The score is the sum of two parts (lower is steadier):
+**The real examples.** `REAL_EXAMPLES` in `scripts/run_examples.py` lists four recordings that must be in `data_raw/`, each with a hand-chosen window and excitation:
 
-- the median spectral flux of the loud 0.25 s windows;
-- a penalty when less than half the clip is loud.
+| Example | File | Window start | Excitation |
+|---|---|---|---|
+| Wind blowing | `soundreality-wind-blowing-457954.mp3` | 11.19 s (the steadiest window) | noise |
+| Rattlesnake hiss | `Rattlesnake.ogg` | 8.75 s | noise |
+| Canada goose hiss | `canada-goose-hissing-highpass-300hz.wav` | 1.26 s (the first of two hisses) | noise |
+| Spoken "ah" | `Voiceless_palato-alveolar_sibilant.ogg` | 1.90 s (the second vowel) | clicks at 120 Hz |
 
-(The clips now in `data_raw/esc50/clips.json` were ranked with an earlier score that also included the spread of an automatically estimated click rate.) Each example clip's source and click rate are written by hand in `CLIP_EXCITATION` in `scripts/run_examples.py`.
+The "ah" rate was chosen by fitting 110–130 Hz and keeping the closest. An example whose file is missing is skipped.
+
+`fetch_clips.py` (optional) scores ESC-50 clips with `timbre.io.clip_steadiness`: the median spectral flux of the loud 0.25 s windows, plus a penalty when less than half the clip is loud.
 
 All random draws use fixed seeds (`random_seed` in the config, plus fixed per-script seeds), so reruns give the same targets. Timings vary from machine to machine.
 
@@ -144,14 +150,14 @@ Push to GitHub, then open Settings → Pages and set Source to "Deploy from a br
 
 ## Credits
 
-Real examples come from [ESC-50](https://github.com/karolpiczak/ESC-50) by Karol J. Piczak, licensed CC BY-NC 3.0. The clips are from freesound.org:
+The real examples on the page (1 s excerpts in `docs/data/examples/`) come from these recordings:
 
-- `5-216213-A-13.wav`, crickets (freesound 216213)
-- `2-83270-A-13.wav`, crickets (freesound 83270)
-- `1-80785-A-7.wav`, insects (freesound 80785)
-- `5-187201-A-4.wav`, frog (freesound 187201)
+- `soundreality-wind-blowing-457954.mp3` (wind)
+- `Rattlesnake.ogg` (rattlesnake)
+- `canada-goose-hissing-highpass-300hz.wav` (Canada goose, high-passed at 300 Hz)
+- `Voiceless_palato-alveolar_sibilant.ogg` (spoken "ah")
 
-The clips may be used for non-commercial purposes only, with attribution.
+The optional ESC-50 clips (`fetch_clips.py`) are by Karol J. Piczak, CC BY-NC 3.0, from freesound.org.
 
 TensorFlow.js (`docs/vendor/tf.js`) is © Google LLC, Apache License 2.0; its license notices are kept at the end of the bundle.
 

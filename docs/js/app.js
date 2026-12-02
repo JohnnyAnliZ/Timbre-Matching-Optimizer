@@ -387,8 +387,7 @@ async function main() {
     $("exampleSelect").innerHTML = index.map((e, i) => `<option value="${i}">${e.title}</option>`).join("");
     $("exampleSelect").addEventListener("change", () => loadExample(index[+$("exampleSelect").value]));
     const credited = index.filter((e) => e.credit);
-    $("credits").innerHTML = credited.length ? "Clips: " + credited.map((e) =>
-      `${e.credit.filename} (<a href="https://freesound.org/s/${e.credit.freesound_id}/">freesound ${e.credit.freesound_id}</a>)`).join(", ") + "." : "";
+    $("credits").textContent = credited.length ? "Example recordings: " + credited.map((e) => `${e.title} (${e.credit.filename})`).join(", ") + "." : "";
     if (index.length) loadExample(index[0]);
   });
 }

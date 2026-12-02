@@ -1,4 +1,4 @@
-"""Fit the worked examples shown on the page (3 synthetic + the chosen ESC-50 clips).
+"""Fit the worked examples shown on the page (3 synthetic + 4 real recordings).
 
 For each example this writes, under docs/data/examples/:
     <id>.json         -- rate, source, truth (synthetic), fitted parameters,
@@ -10,9 +10,9 @@ holds only the current examples.
 
 The first segment_len samples of the target WAV are exactly the segment
 that was fitted, so the page can re-analyse it.
-Run scripts/fetch_clips.py first for the real examples.
+The real recordings are read from data_raw/ (REAL_EXAMPLES); an example whose
+file is missing is skipped.
 """
-import json
 import shutil
 
 import numpy as np
@@ -21,7 +21,7 @@ from _common import DOCS_DATA, RAW_DATA
 from timbre import fit
 from timbre.analysis import log_envelope_db, log_spectrum_db, mel_cepstrum
 from timbre.config import load_config
-from timbre.io import load_audio, pick_steady_segment, write_json, write_wav
+from timbre.io import load_audio, write_json, write_wav
 from timbre.params import cents_error
 from timbre.synth import make_source, render_reference
 
@@ -35,14 +35,23 @@ SYNTHETIC = [
      "q": [6.0, 12.0, 20.0], "gain_db": [0.0, -4.0, -10.0], "rate_hz": 120.0},
 ]
 REAL_K = 3
-# Excitation of each real clip, chosen by listening and from the page's rate
-# cepstrum (nothing is estimated automatically): source type and click rate.
-CLIP_EXCITATION = {
-    "5-216213-A-13.wav": ("clicks", 24.35),   # crickets: pulses at ~24 Hz
-    "2-83270-A-13.wav": ("clicks", 64.45),    # crickets: pulses at ~64 Hz
-    "1-80785-A-7.wav": ("noise", None),       # insects: buzz without clear harmonics
-    "5-187201-A-4.wav": ("clicks", 1386.0),   # frog: peak clusters near 1.39 and 2.77 kHz
-}
+# Real recordings, all chosen by hand: the file in data_raw/, where the fitted
+# segment_len window starts (s), how much to play (s, at most play_seconds),
+# and the excitation (nothing is estimated automatically).
+#   wind:        the steadiest window of the recording (also io.pick_steady_segment's choice)
+#   rattlesnake: its steadiest window; the hiss is steady throughout
+#   goose:       the first of its two hisses (distance 22.5 vs. 56.0 for the second)
+#   ah:          the second vowel of the recording; clicks at 120 Hz fitted best of 110-130 Hz
+REAL_EXAMPLES = [
+    {"id": "wind", "title": "Wind blowing", "file": "soundreality-wind-blowing-457954.mp3",
+     "start_s": 11.19, "play_s": 1.0, "source": "noise", "rate_hz": None},
+    {"id": "rattlesnake", "title": "Rattlesnake hiss", "file": "Rattlesnake.ogg",
+     "start_s": 8.75, "play_s": 1.0, "source": "noise", "rate_hz": None},
+    {"id": "canada_goose", "title": "Canada goose hiss", "file": "canada-goose-hissing-highpass-300hz.wav",
+     "start_s": 1.26, "play_s": 0.75, "source": "noise", "rate_hz": None},
+    {"id": "ah", "title": "Spoken \"ah\" (voiced, clicks at 120 Hz)", "file": "Voiceless_palato-alveolar_sibilant.ogg",
+     "start_s": 1.90, "play_s": 0.5, "source": "clicks", "rate_hz": 120.0},
+]
 METHOD_SLUGS = {"LPC": "lpc", "LPC + refine": "refine", "CMA-ES": "cmaes", "Adam (random)": "adam"}
 
 
@@ -122,26 +131,18 @@ def main():
         truth = {"f_hz": meta["f_hz"], "q": meta["q"], "gain_db": meta["gain_db"], "rate_hz": meta["rate_hz"]}
         index.append(export_example(meta, target_play, meta["k"], cfg, "clicks", meta["rate_hz"], truth=truth))
 
-    clips_file = RAW_DATA / "esc50" / "clips.json"
-    if clips_file.exists():
-        for clip in json.loads(clips_file.read_text()):
-            if clip["filename"] not in CLIP_EXCITATION:
-                print(f"Skipping {clip['filename']}: add its source and rate to CLIP_EXCITATION.")
-                continue
-            audio = load_audio(RAW_DATA / "esc50" / clip["filename"], cfg["fs"])
-            start = pick_steady_segment(audio, cfg)
-            target_play = audio[start:start + n_play]
-            if len(target_play) < n_play:
-                target_play = audio[len(audio) - n_play:]
-                start = len(audio) - n_play
-            meta = {"id": "esc50_" + clip["filename"].replace(".wav", "").replace("-", "_"),
-                    "title": f"ESC-50 {clip['category']}: {clip['filename']}"}
-            print(meta["title"], "segment at", round(start / cfg["fs"], 2), "s")
-            credit = {"filename": clip["filename"], "freesound_id": clip["freesound_id"]}
-            index.append(export_example(meta, target_play, REAL_K, cfg, *CLIP_EXCITATION[clip["filename"]], credit=credit,
-                                        segment_start_s=start / cfg["fs"]))
-    else:
-        print("No ESC-50 clips found; run scripts/fetch_clips.py for the real examples.")
+    for meta in REAL_EXAMPLES:
+        path = RAW_DATA / meta["file"]
+        if not path.exists():
+            print(f"Skipping {meta['title']}: {path} not found.")
+            continue
+        audio = load_audio(path, cfg["fs"])
+        start = int(round(meta["start_s"] * cfg["fs"]))
+        target_play = audio[start:start + min(n_play, int(round(meta["play_s"] * cfg["fs"])))]
+        assert len(target_play) >= cfg["segment_len"], meta["id"]
+        print(meta["title"], "segment at", meta["start_s"], "s")
+        index.append(export_example(meta, target_play, REAL_K, cfg, meta["source"], meta["rate_hz"],
+                                    credit={"filename": meta["file"]}, segment_start_s=meta["start_s"]))
 
     write_json(OUT_DIR / "index.json", index)
 
